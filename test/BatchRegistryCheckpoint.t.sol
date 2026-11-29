@@ -2,6 +2,7 @@
 pragma solidity ^0.8.24;
 
 import {Test} from "forge-std/Test.sol";
+import {Vm} from "forge-std/Vm.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {Initializable} from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 import {OwnableUpgradeable} from "@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol";
@@ -548,6 +549,90 @@ contract BatchRegistryCheckpointTest is Test {
         assertEq(r.batchHashByNumber(4), hashes[4]);
         assertEq(r.minChallengeBond(), MIN_BOND);
         assertEq(r.maxCheckpointBatches(), MAX_BATCHES);
+    }
+
+    /// @dev The V4 cutover's split path (smarttoken services/proofs/docs/operations.md, steps 5 and 9):
+    ///      the implementation with no init data and the checkpoint bound while V3 is drained, then,
+    ///      once the genesis batch N (3) is anchored, `setCheckpointState` and
+    ///      `reinitializeCheckpoints` in one pause window. The verifier needs the rewrite before the
+    ///      start event, and the first checkpoint starts at hash(N).
+    function test_SplitUpgrade_CutoverOrder() public {
+        hashes = [bytes32(0)];
+        // V3 drained: batches 1 and 2 finalized by the window, a phase A checkpoint to batch 1.
+        BatchRegistryV1 v1 =
+            BatchRegistryV1(payable(address(new ERC1967Proxy(address(new BatchRegistryV1()), _initDataV1()))));
+        vm.prank(owner);
+        v1.setFeeDispatcher(address(dispatcher));
+        _commit(address(v1), 2);
+        skip(WINDOW);
+        v1.finalizeBatch(hashes[1]);
+        v1.finalizeBatch(hashes[2]);
+        v1.recordCheckpoint("p", abi.encode(bytes32(0), hashes[1]), "uri");
+        bytes32 initializable = 0xf0c57e16840df040f15088dc2f81fe391c3923bec73e23a9662efc9c229c6a00;
+
+        // Step 5: no initializer runs, so reinitializer(2) stays open.
+        vm.startPrank(owner);
+        v1.upgradeToAndCall(address(new BatchRegistry()), "");
+        BatchRegistry r = BatchRegistry(payable(address(v1)));
+        r.setMaxCheckpointBatches(MAX_BATCHES);
+        r.setChallengeConfig(WINDOW, BOND);
+        r.setVKeys(FRAUD, CKPT);
+        vm.stopPrank();
+        assertEq(uint256(vm.load(address(r), initializable)), 1);
+        assertEq(r.maxCheckpointBatches(), MAX_BATCHES);
+        assertEq(r.minChallengeBond(), 0);
+
+        // Between the steps: the genesis batch gets its index entry at commit; no checkpoint runs.
+        _commit(address(r), 1);
+        assertEq(r.batchHashByNumber(3), hashes[3]);
+        vm.expectRevert(BatchRegistry.UseFinalizeCheckpoint.selector);
+        r.recordCheckpoint("p", "", "uri");
+        {
+            bytes memory pv = _pv(1, 3); // batch 2, anchored before the upgrade, has no entry
+            vm.expectRevert(BatchRegistry.ChainBroken.selector);
+            r.finalizeCheckpoint("p", pv, "uri");
+        }
+
+        // Step 9, N anchored: one pause window, nothing after N to backfill.
+        vm.recordLogs();
+        vm.startPrank(owner);
+        r.pause();
+        r.setCheckpointState(hashes[3], 3);
+        r.reinitializeCheckpoints(new bytes32[](0), MIN_BOND, MAX_BATCHES);
+        r.unpause();
+        vm.stopPrank();
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        uint256 rewrite = type(uint256).max;
+        uint256 started = type(uint256).max;
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].topics[0] == BatchRegistry.CheckpointStateRewritten.selector) {
+                rewrite = i;
+                (, bytes32 newHash,, uint256 newNumber) = abi.decode(logs[i].data, (bytes32, bytes32, uint256, uint256));
+                assertEq(newHash, hashes[3]);
+                assertEq(newNumber, 3);
+            } else if (logs[i].topics[0] == BatchRegistry.FinalizingCheckpointsStarted.selector) {
+                started = i;
+                assertEq(logs[i].topics[1], hashes[3]);
+                assertEq(abi.decode(logs[i].data, (uint256)), 3);
+            }
+        }
+        assertTrue(started != type(uint256).max, "no FinalizingCheckpointsStarted");
+        assertLt(rewrite, started, "the rewrite must come before the start event");
+        assertEq(uint256(vm.load(address(r), initializable)), 2);
+        assertEq(r.minChallengeBond(), MIN_BOND);
+
+        // After the window: N + 1, N finalized by its window, then a checkpoint from hash(N).
+        _commit(address(r), 1);
+        assertEq(r.batchHashByNumber(4), hashes[4]);
+        skip(WINDOW);
+        r.finalizeBatch(hashes[3]);
+        vm.expectEmit(true, true, false, true, address(r));
+        emit CheckpointFinalized(hashes[3], hashes[4], 4, keccak256("p"), "uri");
+        r.finalizeCheckpoint("p", _pv(3, 4), "uri");
+        assertEq(r.highestFinalizedBatchNumber(), 4);
+        (bytes32 h, uint256 num) = r.getLastCheckpoint();
+        assertEq(h, hashes[4]);
+        assertEq(num, 4);
     }
 
     function test_Upgrade_RefusesWrongBatchNumberOrCount() public {
