@@ -19,9 +19,13 @@ import {BatchRegistry} from "../src/BatchRegistry.sol";
 ///                                  order (unset when none); see docs/DEPLOYMENT.md
 ///   DEPLOYER_ADDRESS             – the proxy owner (defaults to msg.sender)
 ///
-/// Run it only after the V4 cutover (`setCheckpointState(hash(N), batchNumber(N))`, spec 12.1
-/// step 6): the verifier accepts that rewrite only before the start event this upgrade emits, and
-/// `reinitializer(2)` cannot run again.
+/// This is the atomic path. The V4 cutover uses the split path instead (docs/DEPLOYMENT.md,
+/// "BatchRegistry checkpoint upgrade"): `upgradeToAndCall(implementation, "")` and
+/// `setMaxCheckpointBatches` before the genesis batch is anchored, then `setCheckpointState` and
+/// `reinitializeCheckpoints` in one pause window. Run this script only on a registry whose
+/// `setCheckpointState(hash(N), batchNumber(N))` (spec 12.1 step 6) already ran: the verifier
+/// accepts that rewrite only before the start event this upgrade emits, and `reinitializer(2)`
+/// cannot run again.
 ///
 /// Simulate only (`make dry-run-upgrade-batch-registry`). The Make broadcast targets for this
 /// upgrade refuse to run; the owner deploys the implementation and sends

@@ -75,9 +75,26 @@ A fresh BatchRegistry from the standalone `DeployBatchRegistry` script must get 
 
 ### BatchRegistry checkpoint upgrade
 
-The upgrade replaces the constant `MIN_CHALLENGE_BOND` with an owner-set floor, adds `finalizeCheckpoint` and makes `recordCheckpoint` revert. `reinitializeCheckpoints` runs atomically in `upgradeToAndCall` and needs the hash of every batch after the last checkpoint.
+The upgrade replaces the constant `MIN_CHALLENGE_BOND` with an owner-set floor, adds `finalizeCheckpoint` and makes `recordCheckpoint` revert. `reinitializeCheckpoints` (`reinitializer(2)`) sets the floor and the checkpoint bound, backfills `batchHashByNumber` for every batch after the last checkpoint, and emits `FinalizingCheckpointsStarted(lastCheckpointBatchHash, lastCheckpointBatchNumber)`. The verifier reads the registry log from the cutover block and accepts the one `CheckpointStateRewritten` only before that start event; `reinitializer(2)` cannot run again.
 
-Run it only after the V4 cutover, `setCheckpointState(hash(N), batchNumber(N))` in protocol V4 spec 12.1 step 6. The verifier reads the registry log from the cutover block and accepts the one `CheckpointStateRewritten` only before the start event that this upgrade emits; `reinitializer(2)` cannot run again. The first finalizing checkpoint starts at `lastCheckpointBatchHash()`, so it also proves the batches that the window finalized since the last phase A checkpoint.
+Before either path, check that the proxy's `_initialized` version (the low 8 bytes of the OpenZeppelin `Initializable` slot) is below 2, read-only:
+
+```shell
+cast storage "$BATCH_REGISTRY_PROXY_ADDRESS" 0xf0c57e16840df040f15088dc2f81fe391c3923bec73e23a9662efc9c229c6a00 --rpc-url "$RPC_URL" | cast to-dec   # 1
+```
+
+#### The cutover path: split
+
+The protocol V4 cutover (smarttoken `services/proofs/docs/operations.md`, "Cutover to protocol V4", steps 5 and 9; protocol V4 spec 12.1) upgrades in two parts. The V4 sequencer does not start, and so does not anchor the genesis batch `N`, while `maxCheckpointBatches()` is below its `checkpoints.max_batches`; `setCheckpointState(hash(N), batchNumber(N))` needs `N` anchored; and `reinitializeCheckpoints` must follow it.
+
+1. Cutover step 5, after the V3 drain (`highestFinalizedBatchNumber() == batchCount()`), owner: deploy the implementation (`src/BatchRegistry.sol:BatchRegistry`), compare its storage layout with `forge inspect BatchRegistry storageLayout`, then `upgradeToAndCall(implementation, "")` with no init data (no initializer runs), `setMaxCheckpointBatches(m)`, `setChallengeConfig(window, bond)` and `setVKeys(fraudKey, checkpointKey)`.
+2. Cutover step 9, once `N` is anchored, owner, in one pause window: `pause()`, `setCheckpointState(hash(N), batchNumber(N))`, `reinitializeCheckpoints(batchHashes, minChallengeBond, m)`, `unpause()`. `batchHashes` holds the batches anchored after `N`, normally none (`[]`); `minChallengeBond` must not be above `bond`.
+
+Between the two parts the registry is safe: `commitBatch` writes `batchHashByNumber` for every new batch, the drain left no batch to finalize before `N`, `recordCheckpoint` reverts, and a `finalizeCheckpoint` from the phase A start reverts (`ChainBroken`: the batches anchored before the upgrade have no `batchHashByNumber` entry). `minChallengeBond` is `0` until part 2, so `setChallengeConfig` checks no floor there. `test_SplitUpgrade_CutoverOrder` (`test/BatchRegistryCheckpoint.t.sol`) runs this path.
+
+#### The atomic path
+
+`script/UpgradeBatchRegistry.s.sol` runs `reinitializeCheckpoints` atomically in `upgradeToAndCall` and needs the hash of every batch after the last checkpoint. It is not the cutover path. Run it only on a registry whose `setCheckpointState(hash(N), batchNumber(N))` (protocol V4 spec 12.1 step 6) already ran. The first finalizing checkpoint starts at `lastCheckpointBatchHash()`, so it also proves the batches that the window finalized since the last phase A checkpoint.
 
 1. `pause()` the registry (owner). This stops commits, challenges and window finalization while the state is read.
 2. Optional, when `batchCount() - lastCheckpointBatchNumber()` is above about 1,000: first record one phase A checkpoint with the old checkpoint program (`recordCheckpoint`, not blocked by the pause) from `lastCheckpointBatchHash()` to the hash of batch `highestFinalizedBatchNumber()`. Prove it on the phase A/B prover image, before the smarttoken phase C release: the phase C prover no longer has that program. It is the checkpoint ELF with SHA-256 `23f77e6d81b5fcb1d78e0088e1cd7a6534769e159100be5b62c871da8295c381` and verifying key `0x00e165bcb2001a8c756bc866a11ba4eefed05c7e27b740446e109dd09a93c306`, which must still be the registry's `checkpointVKey()` at this step. The upgrade transaction writes one backfill entry (about 25,000 gas) per batch after the last checkpoint, so about 1,000 entries fit under a 32M block gas limit (the Nitro default, not checked on chain 6300).
