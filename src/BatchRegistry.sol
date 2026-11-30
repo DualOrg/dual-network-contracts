@@ -87,6 +87,12 @@ contract BatchRegistry is
     /// @notice The protocol's EIP-712 domain separator, with this proxy as `verifyingContract`.
     ///         Every batch and checkpoint proof commits it. Set once by `reinitializeCheckpoints`.
     bytes32 public domainSeparator;
+    /// @notice Time of the last `unpause`. Paused time does not count against a challenge window
+    ///         or a challenge deadline: both run again from here.
+    uint256 public lastUnpausedAt;
+    /// @notice The `prev_root` of the first batch after the hardening upgrade: the V4 genesis root
+    ///         `G` (spec 12.4). Set once by the owner, before that batch is anchored.
+    bytes32 public genesisRoot;
 
     event BatchAnchored(
         uint256 indexed batchNumber,
@@ -112,6 +118,7 @@ contract BatchRegistry is
     event ChallengeExpired(uint256 indexed batchNumber, address indexed challenger, uint256 bondAmount);
     event ChallengeResolutionWindowUpdated(uint256 oldWindow, uint256 newWindow);
     event PauserUpdated(address indexed oldPauser, address indexed newPauser);
+    event GenesisRootSet(bytes32 root);
 
     /// @notice Phase A checkpoint, emitted by `recordCheckpoint` before the checkpoint upgrade.
     ///         No longer emitted; kept so the ABI decodes the phase A logs.
@@ -192,6 +199,7 @@ contract BatchRegistry is
     error BatchExists();
     error BatchIsRejected();
     error ChallengeNotExpired();
+    error GenesisRootNotSet();
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -273,7 +281,8 @@ contract BatchRegistry is
 
     /// @notice Anchors a batch optimistically from its 164-byte Borsh commitment preimage (spec 9.1).
     ///         The commitment must be version 4, continue the chain (`prev_hash == lastBatchHash`)
-    ///         and the root (`prev_root == lastIntegrityRoot`); `new_root` becomes the batch's root.
+    ///         and the root (`prev_root == lastIntegrityRoot`, or `genesisRoot` after a batch committed
+    ///         before the hardening upgrade); `new_root` becomes the batch's root.
     function commitBatch(bytes calldata preimage, string calldata dataUri, uint256 fee)
         external
         onlySequencer
@@ -339,7 +348,12 @@ contract BatchRegistry is
         if (bytes(dataUri).length == 0) revert EmptyDataURI();
         if (prevBatchHash != lastBatchHash) revert ChainBroken();
         bytes32 prevIntegrityRoot = lastIntegrityRoot;
-        if (prevRoot != prevIntegrityRoot && !_isLegacy(prevBatchHash)) revert ChainBroken();
+        bytes32 expectedPrevRoot = prevIntegrityRoot;
+        if (_isLegacy(prevBatchHash)) {
+            expectedPrevRoot = genesisRoot;
+            if (expectedPrevRoot == bytes32(0)) revert GenesisRootNotSet();
+        }
+        if (prevRoot != expectedPrevRoot) revert ChainBroken();
 
         bytes32 batchHash = EfficientHashLib.sha2(abi.encodePacked(prevBatchHash, commitment));
         if (batches[batchHash].timestamp != 0) revert BatchExists();
@@ -375,8 +389,8 @@ contract BatchRegistry is
         }
     }
 
-    /// @dev A batch committed before the hardening upgrade: it stores no window. Across it (the V4
-    ///      genesis batch follows the last V3 batch, spec 12.2) no root continuity is checked.
+    /// @dev A batch committed before the hardening upgrade: it stores no window. The batch after it
+    ///      (the V4 genesis batch follows the last V3 batch, spec 12.2) starts from `genesisRoot`.
     function _isLegacy(bytes32 batchHash) internal view returns (bool) {
         return batchHash != bytes32(0) && batches[batchHash].window == 0;
     }
@@ -385,6 +399,13 @@ contract BatchRegistry is
     function _window(BatchInfo storage batch) internal view returns (uint256) {
         uint256 window = batch.window;
         return window == 0 ? challengeWindow : window;
+    }
+
+    /// @dev End of the batch's challenge window. Paused time does not count: after an unpause the
+    ///      window of a pending batch runs again in full.
+    function _windowEnd(BatchInfo storage batch) internal view returns (uint256) {
+        uint256 start = batch.timestamp > lastUnpausedAt ? batch.timestamp : lastUnpausedAt;
+        return start + _window(batch);
     }
 
     /// @dev Next after the finalized tip and, for a batch committed after the hardening upgrade,
@@ -401,10 +422,11 @@ contract BatchRegistry is
         if (batch.timestamp == 0) revert InvalidInput();
         if (batch.isFinalized) revert AlreadyFinalized();
         if (batch.isRejected) revert BatchIsRejected();
-        if (batch.isChallenged) revert AlreadyChallenged();
+        // One challenge per batch: a resolved challenge keeps its challenger.
+        if (batch.challenger != address(0)) revert AlreadyChallenged();
         if (msg.value < challengeBond) revert BondTooLow();
 
-        if (block.timestamp >= batch.timestamp + _window(batch)) {
+        if (block.timestamp >= _windowEnd(batch)) {
             revert ChallengePeriodActive(); // (window closed; finalize instead)
         }
 
@@ -423,8 +445,9 @@ contract BatchRegistry is
     /// @notice Answers a challenge with a batch proof. `publicValues` is
     ///         `abi.encode(prevBatchHash, commitment, prevRoot, newRoot, domainSeparator)`; a proof of
     ///         another domain is refused (`InvalidProof`). The sequencer was correct
-    ///         when `newRoot` is the batch's stored root and `prevRoot` the stored root of its
-    ///         predecessor: the bond goes to the sequencer and the batch finalizes later through
+    ///         when `newRoot` is the batch's stored root and `prevRoot` the root it was committed
+    ///         from (its predecessor's stored root, or `genesisRoot` for the first batch after the
+    ///         upgrade): the bond goes to the sequencer and the batch finalizes later through
     ///         `finalizeBatch` or a checkpoint. Otherwise the batch is rejected and the bond goes to
     ///         the challenger.
     function resolveChallenge(bytes32 batchHash, bytes calldata proofBytes, bytes calldata publicValues)
@@ -450,9 +473,11 @@ contract BatchRegistry is
         bytes32 provedBatchHash = EfficientHashLib.sha2(abi.encodePacked(provedPrevHash, provedCommitment));
         if (provedBatchHash != batchHash) revert InvalidProof();
 
-        // The batch hash binds provedPrevHash as the predecessor.
-        bool sequencerWasCorrect = provedNewRoot == batch.integrityRoot
-            && (provedPrevRoot == batches[provedPrevHash].integrityRoot || _isLegacy(provedPrevHash));
+        // The batch hash binds provedPrevHash as the predecessor. A batch committed after the
+        // upgrade on a legacy predecessor was committed from genesisRoot.
+        bytes32 committedFrom =
+            batch.window != 0 && _isLegacy(provedPrevHash) ? genesisRoot : batches[provedPrevHash].integrityRoot;
+        bool sequencerWasCorrect = provedNewRoot == batch.integrityRoot && provedPrevRoot == committedFrom;
 
         uint256 bondAmount = batch.challengeBondAmount;
         uint256 batchNumber = batch.batchNumber;
@@ -478,14 +503,17 @@ contract BatchRegistry is
     }
 
     /// @notice After the challenge's deadline without a resolution, rejects the batch, credits the
-    ///         bond to the challenger and pauses the registry. Anyone may call it.
+    ///         bond to the challenger and pauses the registry. Anyone may call it. After an unpause
+    ///         the sequencer has at least `MIN_CHALLENGE_RESOLUTION_WINDOW` to answer.
     function expireChallenge(bytes32 batchHash) external nonReentrant whenNotPaused {
         BatchInfo storage batch = batches[batchHash];
         if (!batch.isChallenged) revert BatchNotChallenged();
         uint256 deadline = batch.challengeDeadline;
         // A challenge opened before the hardening upgrade has no deadline: count from its window.
         if (deadline == 0) deadline = batch.timestamp + _window(batch) + MIN_CHALLENGE_RESOLUTION_WINDOW;
-        if (block.timestamp < deadline) revert ChallengeNotExpired();
+        if (block.timestamp < deadline || block.timestamp < lastUnpausedAt + MIN_CHALLENGE_RESOLUTION_WINDOW) {
+            revert ChallengeNotExpired();
+        }
 
         uint256 bondAmount = batch.challengeBondAmount;
         address challenger = batch.challenger;
@@ -511,7 +539,7 @@ contract BatchRegistry is
         if (batch.isChallenged) revert AlreadyChallenged();
 
         // M-2 fix: aligned with challengeBatch boundary.
-        if (block.timestamp < batch.timestamp + _window(batch)) {
+        if (block.timestamp < _windowEnd(batch)) {
             revert ChallengePeriodActive();
         }
 
@@ -774,7 +802,17 @@ contract BatchRegistry is
     }
 
     function unpause() external onlyOwner {
+        lastUnpausedAt = block.timestamp;
         _unpause();
+    }
+
+    /// @notice Pins `genesisRoot`, the `prev_root` of the first batch after the hardening upgrade
+    ///         (the V4 genesis root `G`, spec 12.4). Once, non-zero, and only while the tip is a
+    ///         batch committed before the upgrade.
+    function setGenesisRoot(bytes32 root) external onlyOwner {
+        if (root == bytes32(0) || genesisRoot != bytes32(0) || !_isLegacy(lastBatchHash)) revert InvalidInput();
+        genesisRoot = root;
+        emit GenesisRootSet(root);
     }
 
     function emergencyWithdraw(address payable recipient, uint256 amount) external onlyOwner nonReentrant {
@@ -813,5 +851,5 @@ contract BatchRegistry is
 
     receive() external payable {}
 
-    uint256[27] private __gap;
+    uint256[25] private __gap;
 }

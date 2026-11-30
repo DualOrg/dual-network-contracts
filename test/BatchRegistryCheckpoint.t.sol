@@ -516,7 +516,9 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         assertEq(r.pendingWithdrawals(sequencer), BOND);
         assertEq(dispatcher.count(), 4);
 
-        // New commits chain on and get an entry.
+        // New commits chain on (the first from the pinned genesis root) and get an entry.
+        vm.prank(owner);
+        r.setGenesisRoot(_root(4));
         _commit(address(r), 1);
         assertEq(r.batchHashByNumber(5), hashes[5]);
     }
@@ -570,12 +572,14 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         assertEq(r.maxCheckpointBatches(), MAX_BATCHES);
         assertEq(r.minChallengeBond(), 0);
 
-        // Between the steps: the genesis batch N (prev_root = new_root = G, not the V3 root of
-        // N - 1) follows a legacy batch, so its root continuity is not checked; it gets its index
+        // Between the steps: the owner pins G; the genesis batch N (prev_root = new_root = G, not
+        // the V3 root of N - 1) follows a legacy batch, so it must start from G; it gets its index
         // entry at commit; no checkpoint runs.
         {
             bytes memory genesis = Commitments.preimage(3, hashes[2], _root(3), _root(3));
             assertTrue(_root(3) != r.lastIntegrityRoot());
+            vm.prank(owner);
+            r.setGenesisRoot(_root(3));
             vm.prank(sequencer);
             r.commitBatch(genesis, "uri", FEE);
             hashes.push(Commitments.batchHash(genesis));
@@ -734,7 +738,7 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
 
     /// @dev Every V1 slot keeps its value; only the three new variables taken from `__gap`
     ///      (slots 18-20) change, and the OpenZeppelin namespaced slots keep theirs except the
-    ///      initialized version. The hardening variables (slots 21-22) start at zero, the domain
+    ///      initialized version. The hardening variables (slots 21-22, 24-25) start at zero, the domain
     ///      separator (slot 23) is set by the reinitializer, and the fields appended to `BatchInfo`
     ///      read zero on every batch committed before the upgrade.
     function test_Upgrade_KeepsEveryStorageSlot() public {
@@ -799,9 +803,14 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         vm.startPrank(owner);
         r.setChallengeResolutionWindow(2 days);
         r.setPauser(challenger);
+        r.pause();
+        r.unpause();
+        r.setGenesisRoot(keccak256("G"));
         vm.stopPrank();
         assertEq(uint256(vm.load(proxy, bytes32(uint256(21)))), 2 days, "challengeResolutionWindow slot");
         assertEq(vm.load(proxy, bytes32(uint256(22))), bytes32(uint256(uint160(challenger))), "pauser slot");
+        assertEq(uint256(vm.load(proxy, bytes32(uint256(24)))), block.timestamp, "lastUnpausedAt slot");
+        assertEq(vm.load(proxy, bytes32(uint256(25))), keccak256("G"), "genesisRoot slot");
         assertEq(r.owner(), owner);
         assertEq(r.challengeWindow(), 2 hours);
         assertEq(r.challengeBond(), BOND);

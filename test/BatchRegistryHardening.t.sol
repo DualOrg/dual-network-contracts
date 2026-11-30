@@ -217,6 +217,7 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         assertTrue(reg.paused());
         vm.prank(owner);
         reg.unpause();
+        skip(WINDOW); // the windows run again after the unpause
 
         vm.expectRevert(BatchRegistry.BatchIsRejected.selector);
         reg.finalizeBatch(hashes[2]);
@@ -281,6 +282,7 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         reg.setBatchState(hashes[3], _root(3), 1);
         reg.unpause();
         vm.stopPrank();
+        skip(WINDOW); // the windows run again after the unpause
         vm.expectRevert(BatchRegistry.BatchIsRejected.selector);
         reg.finalizeBatch(hashes[1]);
         vm.expectRevert(BatchRegistry.ChainBroken.selector);
@@ -449,6 +451,174 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         reg.pause();
     }
 
+    // ── paused time does not count ────────────────────────────────────────────
+
+    /// @dev Review 2: the deadline ran out while the pause blocked resolveChallenge, and anyone
+    ///      expired the challenge of a valid batch in the block of the unpause.
+    function test_Expire_PausedTimeDoesNotCostTheSequencerItsAnswer() public {
+        _commit(address(reg), 2);
+        _challenge(hashes[1]);
+        _challenge(hashes[2]);
+        vm.prank(owner);
+        reg.pause();
+        skip(3 days);
+        vm.prank(owner);
+        reg.unpause();
+        uint256 unpausedAt = block.timestamp;
+        uint256 floor = reg.MIN_CHALLENGE_RESOLUTION_WINDOW();
+
+        vm.expectRevert(BatchRegistry.ChallengeNotExpired.selector);
+        reg.expireChallenge(hashes[1]);
+        vm.warp(unpausedAt + floor - 1);
+        vm.expectRevert(BatchRegistry.ChallengeNotExpired.selector);
+        reg.expireChallenge(hashes[2]);
+        reg.resolveChallenge(hashes[1], "p", _batchPv(1));
+        assertFalse(_info(hashes[1]).isRejected);
+        assertEq(reg.pendingWithdrawals(sequencer), BOND);
+
+        vm.warp(unpausedAt + floor);
+        reg.expireChallenge(hashes[2]);
+        assertTrue(_info(hashes[2]).isRejected);
+    }
+
+    /// @dev Review 4: the window of a batch anchored before a pause ended during it; after the
+    ///      unpause nobody could challenge and anyone could finalize.
+    function test_Window_PausedTimeDoesNotCostChallengersTheirWindow() public {
+        _commit(address(reg), 3);
+        vm.prank(owner);
+        reg.pause();
+        skip(2 days);
+        vm.prank(owner);
+        reg.unpause();
+        uint256 unpausedAt = block.timestamp;
+
+        vm.expectRevert(BatchRegistry.ChallengePeriodActive.selector);
+        reg.finalizeBatch(hashes[1]);
+        vm.warp(unpausedAt + WINDOW - 1);
+        vm.expectRevert(BatchRegistry.ChallengePeriodActive.selector);
+        reg.finalizeBatch(hashes[1]);
+        _challenge(hashes[2]);
+
+        vm.warp(unpausedAt + WINDOW);
+        vm.deal(challenger, BOND);
+        vm.prank(challenger);
+        vm.expectRevert(BatchRegistry.ChallengePeriodActive.selector);
+        reg.challengeBatch{value: BOND}(hashes[3]);
+        reg.finalizeBatch(hashes[1]);
+        assertTrue(reg.isBatchFinalized(hashes[1]));
+    }
+
+    // ── the genesis root ──────────────────────────────────────────────────────
+
+    event GenesisRootSet(bytes32 root);
+
+    bytes32 internal constant G = keccak256("genesis root");
+
+    /// @dev A V1 registry upgraded to this one: its tip, batch 4, is a legacy batch.
+    function _upgraded() internal returns (BatchRegistry r) {
+        hashes = [bytes32(0)];
+        BatchRegistryV1 v1 = _v1Proxy();
+        _upgrade(v1, _pending(3, 4));
+        r = BatchRegistry(payable(address(v1)));
+    }
+
+    /// @dev Commits the V4 genesis batch N (prev_root = new_root = G) after the legacy tip.
+    function _commitGenesis(BatchRegistry r) internal returns (bytes32 h) {
+        bytes memory p = Commitments.preimage(5, hashes[4], G, G);
+        vm.prank(sequencer);
+        r.commitBatch(p, "uri", FEE);
+        h = Commitments.batchHash(p);
+        hashes.push(h);
+    }
+
+    /// @dev Review 6: the first batch after the upgrade could carry any prev_root.
+    function test_GenesisRoot_FirstCommitAfterUpgradeStartsFromIt() public {
+        BatchRegistry r = _upgraded();
+        bytes memory fromV3 = Commitments.preimage(5, hashes[4], _root(4), G);
+        vm.prank(sequencer);
+        vm.expectRevert(BatchRegistry.GenesisRootNotSet.selector);
+        r.commitBatch(fromV3, "uri", FEE);
+
+        vm.prank(challenger);
+        vm.expectRevert(abi.encodeWithSelector(OwnableUpgradeable.OwnableUnauthorizedAccount.selector, challenger));
+        r.setGenesisRoot(G);
+        vm.startPrank(owner);
+        vm.expectRevert(BatchRegistry.InvalidInput.selector);
+        r.setGenesisRoot(bytes32(0));
+        vm.expectEmit(false, false, false, true, address(r));
+        emit GenesisRootSet(G);
+        r.setGenesisRoot(G);
+        vm.expectRevert(BatchRegistry.InvalidInput.selector);
+        r.setGenesisRoot(keccak256("another"));
+        vm.stopPrank();
+        assertEq(r.genesisRoot(), G);
+
+        vm.prank(sequencer);
+        vm.expectRevert(BatchRegistry.ChainBroken.selector);
+        r.commitBatch(fromV3, "uri", FEE);
+        _commitGenesis(r);
+        assertEq(r.lastIntegrityRoot(), G);
+        // The batch after N continues N's root as usual.
+        _commit(address(r), 1);
+        assertEq(r.batchCount(), 6);
+    }
+
+    function test_GenesisRoot_OnlyWhileTheTipIsLegacy() public {
+        vm.startPrank(owner);
+        vm.expectRevert(BatchRegistry.InvalidInput.selector);
+        reg.setGenesisRoot(G); // fresh registry, no batch
+        vm.stopPrank();
+        _commit(address(reg), 1);
+        vm.prank(owner);
+        vm.expectRevert(BatchRegistry.InvalidInput.selector);
+        reg.setGenesisRoot(G); // the tip is a batch committed after the upgrade
+    }
+
+    /// @dev Review 6: a proof of N from any prev_root (an empty batch at N's root) used to answer a
+    ///      challenge of N; now it must start from the pinned genesis root.
+    function test_GenesisRoot_ResolveComparesIt() public {
+        BatchRegistry r = _upgraded();
+        vm.prank(owner);
+        r.setGenesisRoot(G);
+        bytes32 n = _commitGenesis(r);
+        bytes memory p = Commitments.preimage(5, hashes[4], G, G);
+
+        vm.deal(challenger, BOND);
+        vm.prank(challenger);
+        r.challengeBatch{value: BOND}(n);
+        r.resolveChallenge(n, "p", abi.encode(hashes[4], Commitments.commitment(p), G, G, domain));
+        assertFalse(r.getBatchInfo(n).isRejected);
+        assertEq(r.pendingWithdrawals(sequencer), BOND);
+
+        BatchRegistry r2 = _upgraded();
+        vm.prank(owner);
+        r2.setGenesisRoot(G);
+        n = _commitGenesis(r2);
+        vm.deal(challenger, BOND); // _v1Proxy reset the balance
+        vm.prank(challenger);
+        r2.challengeBatch{value: BOND}(n);
+        r2.resolveChallenge(n, "p", abi.encode(hashes[4], Commitments.commitment(p), _root(4), G, domain));
+        assertTrue(r2.getBatchInfo(n).isRejected);
+        assertEq(r2.pendingWithdrawals(challenger), BOND);
+    }
+
+    // ── one challenge per batch ───────────────────────────────────────────────
+
+    /// @dev Review 10: a batch resolved as correct could be challenged again inside its window.
+    function test_Challenge_ResolvedCorrectBatchCannotBeChallengedAgain() public {
+        _commit(address(reg), 1);
+        _challenge(hashes[1]);
+        reg.resolveChallenge(hashes[1], "p", _batchPv(1));
+
+        vm.deal(challenger, BOND);
+        vm.prank(challenger);
+        vm.expectRevert(BatchRegistry.AlreadyChallenged.selector);
+        reg.challengeBatch{value: BOND}(hashes[1]);
+        skip(WINDOW);
+        reg.finalizeBatch(hashes[1]);
+        assertTrue(reg.isBatchFinalized(hashes[1]));
+    }
+
     // ── domain separator ──────────────────────────────────────────────────────
 
     function _registry(string memory name) internal returns (BatchRegistry r) {
@@ -547,6 +717,9 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         r.finalizeBatch(hashes[4]);
         assertEq(r.highestFinalizedBatchNumber(), 4);
 
+        // The first new batch starts from the pinned genesis root (here the V1 tip's root).
+        vm.prank(owner);
+        r.setGenesisRoot(_root(4));
         _commit(address(r), 1);
         assertEq(r.getBatchInfo(hashes[5]).prevBatchHash, hashes[4]);
         skip(WINDOW);
