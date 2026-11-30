@@ -83,17 +83,14 @@ contract BatchRegistryCoverageTest is Test {
         verifier = new CovVerifier();
         BatchRegistry impl = new BatchRegistry();
         reg = BatchRegistry(
-            payable(
-                address(
+            payable(address(
                     new ERC1967Proxy(
                         address(impl),
                         abi.encodeCall(
-                            BatchRegistry.initialize,
-                            (owner, sequencer, address(verifier), FRAUD, CKPT, WINDOW, BOND)
+                            BatchRegistry.initialize, (owner, sequencer, address(verifier), FRAUD, CKPT, WINDOW, BOND)
                         )
                     )
-                )
-            )
+                ))
         );
     }
 
@@ -108,14 +105,15 @@ contract BatchRegistryCoverageTest is Test {
 
     function test_Init_Reverts() public {
         BatchRegistry impl = new BatchRegistry();
-        bytes memory base = abi.encodeCall(
-            BatchRegistry.initialize, (owner, sequencer, address(verifier), FRAUD, CKPT, WINDOW, BOND)
-        );
+        bytes memory base =
+            abi.encodeCall(BatchRegistry.initialize, (owner, sequencer, address(verifier), FRAUD, CKPT, WINDOW, BOND));
         base; // silence
         vm.expectRevert(BatchRegistry.InvalidInput.selector);
         new ERC1967Proxy(
             address(impl),
-            abi.encodeCall(BatchRegistry.initialize, (address(0), sequencer, address(verifier), FRAUD, CKPT, WINDOW, BOND))
+            abi.encodeCall(
+                BatchRegistry.initialize, (address(0), sequencer, address(verifier), FRAUD, CKPT, WINDOW, BOND)
+            )
         );
         vm.expectRevert(BatchRegistry.InvalidInput.selector);
         new ERC1967Proxy(

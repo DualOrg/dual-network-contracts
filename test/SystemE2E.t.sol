@@ -60,47 +60,47 @@ contract SystemE2ETest is Test {
 
         // 2. FeeDispatcher (batchRegistry/ledger rewired after they exist)
         dispatcher = FeeDispatcher(
-            payable(
-                _proxy(
+            payable(_proxy(
                     address(new FeeDispatcher()),
                     abi.encodeCall(
                         FeeDispatcher.initialize, (owner, address(vault), makeAddr("phBatch"), makeAddr("phLedger"))
                     )
-                )
-            )
+                ))
         );
 
         // 3. Staking (recipient of FeeDispatcher)
         staking = Staking(
-            payable(
-                _proxy(
+            payable(_proxy(
                     address(new Staking()),
                     abi.encodeCall(Staking.initialize, (owner, address(dispatcher), REWARDS_DURATION))
-                )
-            )
+                ))
         );
 
         // 4. BatchRegistry
         registry = BatchRegistry(
-            payable(
-                _proxy(
+            payable(_proxy(
                     address(new BatchRegistry()),
                     abi.encodeCall(
                         BatchRegistry.initialize,
-                        (owner, sequencer, address(new E2EVerifier()), keccak256("f"), keccak256("c"), CHALLENGE_WINDOW, CHALLENGE_BOND)
+                        (
+                            owner,
+                            sequencer,
+                            address(new E2EVerifier()),
+                            keccak256("f"),
+                            keccak256("c"),
+                            CHALLENGE_WINDOW,
+                            CHALLENGE_BOND
+                        )
                     )
-                )
-            )
+                ))
         );
 
         // 5. Ledger (sender = sequencer, treasury = ledgerTreasury)
         ledger = Ledger(
-            payable(
-                _proxy(
+            payable(_proxy(
                     address(new Ledger()),
                     abi.encodeCall(Ledger.initialize, (owner, address(dispatcher), sequencer, address(ledgerTreasury)))
-                )
-            )
+                ))
         );
 
         // 6. BridgedNFTs

@@ -171,8 +171,7 @@ contract BatchRegistryInvariantTest is Test {
         BatchRegistry impl = new BatchRegistry();
         handler = BatchRegistryHandler(payable(computeCreateAddress(address(this), vm.getNonce(address(this)) + 1)));
         reg = BatchRegistry(
-            payable(
-                address(
+            payable(address(
                     new ERC1967Proxy(
                         address(impl),
                         abi.encodeCall(
@@ -188,8 +187,7 @@ contract BatchRegistryInvariantTest is Test {
                             )
                         )
                     )
-                )
-            )
+                ))
         );
         BatchRegistryHandler deployed = new BatchRegistryHandler(reg, users);
         require(address(deployed) == address(handler), "handler addr mismatch");

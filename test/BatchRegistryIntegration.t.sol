@@ -69,8 +69,7 @@ contract BatchRegistryIntegrationTest is Test {
 
         BatchRegistry rimpl = new BatchRegistry();
         reg = BatchRegistry(
-            payable(
-                address(
+            payable(address(
                     new ERC1967Proxy(
                         address(rimpl),
                         abi.encodeCall(
@@ -78,20 +77,19 @@ contract BatchRegistryIntegrationTest is Test {
                             (owner, sequencer, address(verifier), FRAUD_VKEY, keccak256("ckpt"), WINDOW, BOND)
                         )
                     )
-                )
-            )
+                ))
         );
 
         FeeDispatcher fimpl = new FeeDispatcher();
         dispatcher = FeeDispatcher(
-            payable(
-                address(
+            payable(address(
                     new ERC1967Proxy(
                         address(fimpl),
-                        abi.encodeCall(FeeDispatcher.initialize, (owner, address(vault), address(reg), makeAddr("ledger")))
+                        abi.encodeCall(
+                            FeeDispatcher.initialize, (owner, address(vault), address(reg), makeAddr("ledger"))
+                        )
                     )
-                )
-            )
+                ))
         );
 
         vm.startPrank(owner);
