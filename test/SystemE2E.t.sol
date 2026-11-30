@@ -119,7 +119,7 @@ contract SystemE2ETest is Test {
         dispatcher.addRecipient(payable(address(staking)), 5000); // 50% to stakers
         dispatcher.addRecipient(payable(address(fdTreasury)), 3000); // 30% to treasury (20% retained)
         registry.setFeeDispatcher(address(dispatcher));
-        registry.reinitializeCheckpoints(new bytes32[](0), 1 ether, 500);
+        registry.reinitializeCheckpoints(new bytes32[](0), 1 ether, 500, "SmartToken Network");
         vm.stopPrank();
     }
 
@@ -145,7 +145,7 @@ contract SystemE2ETest is Test {
 
     function _commitBatchWithFee(bytes32 root, uint256 fee) internal returns (bytes32) {
         bytes memory p = Commitments.next(registry, root);
-        bytes memory pv = Commitments.publicValues(p);
+        bytes memory pv = Commitments.publicValues(registry, p);
         vm.prank(sequencer);
         registry.commitBatchWithProof(p, "proof", pv, "uri", fee);
         return Commitments.batchHash(p);
@@ -170,7 +170,7 @@ contract SystemE2ETest is Test {
         for (uint256 i = 1; i <= k; i++) {
             roots = bytes.concat(roots, keccak256(abi.encode("root", i)));
         }
-        bytes memory pv = abi.encode(bytes32(0), bytes32(0), end, sha256(roots));
+        bytes memory pv = abi.encode(bytes32(0), bytes32(0), end, sha256(roots), registry.domainSeparator());
         registry.finalizeCheckpoint(new bytes(260), pv, "ipfs://checkpoint");
         uint256 gasUsed = vm.lastCallGas().gasTotalUsed;
         assertEq(registry.highestFinalizedBatchNumber(), k);

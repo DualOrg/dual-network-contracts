@@ -204,7 +204,7 @@ contract BatchRegistryTest is Test {
     function test_CommitBatchWithProof_FinalizesImmediately() public {
         bytes memory p = Commitments.next(registry, keccak256("root"));
 
-        bytes memory pv = Commitments.publicValues(p);
+        bytes memory pv = Commitments.publicValues(registry, p);
         vm.prank(sequencer);
         registry.commitBatchWithProof(p, bytes("proof"), pv, "uri", 0);
 
@@ -217,7 +217,7 @@ contract BatchRegistryTest is Test {
         bytes32 bHash1 = _commit(keccak256("r1"), 0);
         bytes memory p2 = Commitments.next(registry, keccak256("r2"));
 
-        bytes memory pv2 = Commitments.publicValues(p2);
+        bytes memory pv2 = Commitments.publicValues(registry, p2);
         vm.prank(sequencer);
         registry.commitBatchWithProof(p2, bytes("proof"), pv2, "uri2", 0);
 
@@ -235,7 +235,8 @@ contract BatchRegistryTest is Test {
     function test_CommitBatchWithProof_RevertsOnProofMismatch() public {
         bytes memory p = Commitments.next(registry, keccak256("root"));
         // Public values bind to a different commitment — proof must match this batch exactly.
-        bytes memory publicValues = abi.encode(bytes32(0), keccak256("wrong"), bytes32(0), keccak256("root"));
+        bytes memory publicValues =
+            abi.encode(bytes32(0), keccak256("wrong"), bytes32(0), keccak256("root"), bytes32(0));
 
         vm.expectRevert(BatchRegistry.InvalidProof.selector);
         vm.prank(sequencer);
@@ -245,7 +246,7 @@ contract BatchRegistryTest is Test {
     function test_CommitBatchWithProof_RevertsOnInvalidProof() public {
         verifier.setRevert(true);
         bytes memory p = Commitments.next(registry, keccak256("root"));
-        bytes memory publicValues = Commitments.publicValues(p);
+        bytes memory publicValues = Commitments.publicValues(registry, p);
 
         vm.expectRevert(bytes("proof invalid"));
         vm.prank(sequencer);
@@ -324,7 +325,7 @@ contract BatchRegistryTest is Test {
 
         vm.expectEmit(true, true, false, true);
         emit ChallengeResolved(1, true, CHALLENGE_BOND);
-        registry.resolveChallenge(bHash, bytes("proof"), Commitments.publicValues(p));
+        registry.resolveChallenge(bHash, bytes("proof"), Commitments.publicValues(registry, p));
 
         // Pull-pattern (H-4): bond credited to sequencer's pending withdrawals.
         assertEq(registry.pendingWithdrawals(sequencer), CHALLENGE_BOND);
@@ -350,7 +351,7 @@ contract BatchRegistryTest is Test {
 
         // Proof reveals fraud: same batch hash but a different (true) integrity root.
         bytes memory publicValues =
-            abi.encode(bytes32(0), Commitments.commitment(p), bytes32(0), keccak256("fraudRoot"));
+            abi.encode(bytes32(0), Commitments.commitment(p), bytes32(0), keccak256("fraudRoot"), bytes32(0));
 
         vm.expectEmit(true, true, false, false);
         emit FraudDetected(1, challenger);
@@ -367,7 +368,7 @@ contract BatchRegistryTest is Test {
         vm.prank(sequencer);
         registry.commitBatch(p, "uri", 0);
 
-        bytes memory publicValues = Commitments.publicValues(p);
+        bytes memory publicValues = Commitments.publicValues(registry, p);
         bytes32 bHash = Commitments.batchHash(p);
         vm.expectRevert(BatchRegistry.BatchNotChallenged.selector);
         registry.resolveChallenge(bHash, bytes("proof"), publicValues);
@@ -528,7 +529,7 @@ contract BatchRegistryTest is Test {
         vm.prank(challenger);
         registry.challengeBatch{value: CHALLENGE_BOND}(bHash);
 
-        registry.resolveChallenge(bHash, bytes("proof"), Commitments.publicValues(p));
+        registry.resolveChallenge(bHash, bytes("proof"), Commitments.publicValues(registry, p));
 
         assertEq(registry.pendingWithdrawals(sequencer), CHALLENGE_BOND);
 

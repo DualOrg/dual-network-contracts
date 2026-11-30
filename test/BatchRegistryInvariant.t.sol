@@ -84,7 +84,7 @@ contract BatchRegistryHandler is Test {
         bytes32 bh = hashes[bound(hashSeed, 0, hashes.length - 1)];
         Meta memory m = metas[bh];
         bytes32 provedRoot = fraud ? keccak256("wrong") : m.root;
-        bytes memory pv = abi.encode(m.prev, m.commitment, m.prevRoot, provedRoot);
+        bytes memory pv = abi.encode(m.prev, m.commitment, m.prevRoot, provedRoot, reg.domainSeparator());
         try reg.resolveChallenge(bh, "proof", pv) {} catch {}
     }
 
@@ -115,7 +115,8 @@ contract BatchRegistryHandler is Test {
             roots = bytes.concat(roots, metas[hashes[n - 1]].root);
         }
         bytes32 startHash = reg.lastCheckpointBatchHash();
-        bytes memory pv = abi.encode(startHash, metas[startHash].root, hashes[end - 1], sha256(roots));
+        bytes memory pv =
+            abi.encode(startHash, metas[startHash].root, hashes[end - 1], sha256(roots), reg.domainSeparator());
         try reg.finalizeCheckpoint("proof", pv, "uri") {} catch {}
     }
 
@@ -198,7 +199,7 @@ contract BatchRegistryInvariantTest is Test {
         vm.startPrank(address(handler));
         reg.setHaltOnFraud(false);
         reg.setFeeDispatcher(address(dispatcher));
-        reg.reinitializeCheckpoints(new bytes32[](0), CHALLENGE_BOND, 20);
+        reg.reinitializeCheckpoints(new bytes32[](0), CHALLENGE_BOND, 20, "SmartToken Network");
         vm.stopPrank();
 
         targetContract(address(handler));

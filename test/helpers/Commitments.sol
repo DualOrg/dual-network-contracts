@@ -51,9 +51,9 @@ library Commitments {
         return sha256(abi.encodePacked(prevHash(p), sha256(p)));
     }
 
-    /// @dev The batch program's public values for `p`.
-    function publicValues(bytes memory p) internal pure returns (bytes memory) {
-        return abi.encode(prevHash(p), sha256(p), prevRoot(p), newRoot(p));
+    /// @dev The batch program's public values for `p` on `r` (its domain separator).
+    function publicValues(BatchRegistry r, bytes memory p) internal view returns (bytes memory) {
+        return abi.encode(prevHash(p), sha256(p), prevRoot(p), newRoot(p), r.domainSeparator());
     }
 
     function _word(bytes memory p, uint256 offset) private pure returns (bytes32 w) {

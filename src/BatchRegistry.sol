@@ -40,6 +40,11 @@ contract BatchRegistry is
     uint256 public constant COMMITMENT_LENGTH = 164;
     /// @notice Floor of `challengeResolutionWindow`, and its value while unset.
     uint256 public constant MIN_CHALLENGE_RESOLUTION_WINDOW = 1 days;
+    /// @notice Chain id of the protocol's EIP-712 domain: the Dual Network chain of the accounts,
+    ///         not `block.chainid`.
+    uint256 public constant DOMAIN_CHAIN_ID = 6300;
+    bytes32 internal constant EIP712_DOMAIN_TYPEHASH =
+        keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
 
     uint256 public challengeWindow;
     uint256 public challengeBond;
@@ -79,6 +84,9 @@ contract BatchRegistry is
     uint256 public challengeResolutionWindow;
     /// @notice May call `pause` (not `unpause`), besides the owner.
     address public pauser;
+    /// @notice The protocol's EIP-712 domain separator, with this proxy as `verifyingContract`.
+    ///         Every batch and checkpoint proof commits it. Set once by `reinitializeCheckpoints`.
+    bytes32 public domainSeparator;
 
     event BatchAnchored(
         uint256 indexed batchNumber,
@@ -232,11 +240,21 @@ contract BatchRegistry is
     ///         order (`lastCheckpointBatchNumber + 1` to `batchCount`).
     /// @param  _minChallengeBond The challenge bond floor; `challengeBond` must not be below it.
     /// @param  _maxCheckpointBatches The longest range one checkpoint may cover.
+    /// @param  domainName The EIP-712 domain name: "SmartToken Network" (production) or
+    ///         "SmartToken Sandbox". It fixes `domainSeparator`; there is no setter.
     function reinitializeCheckpoints(
         bytes32[] calldata batchHashes,
         uint256 _minChallengeBond,
-        uint256 _maxCheckpointBatches
+        uint256 _maxCheckpointBatches,
+        string calldata domainName
     ) external onlyOwner reinitializer(2) {
+        bytes32 nameHash = keccak256(bytes(domainName));
+        if (nameHash != keccak256("SmartToken Network") && nameHash != keccak256("SmartToken Sandbox")) {
+            revert InvalidInput();
+        }
+        domainSeparator =
+            keccak256(abi.encode(EIP712_DOMAIN_TYPEHASH, nameHash, keccak256("1"), DOMAIN_CHAIN_ID, address(this)));
+
         uint256 start = lastCheckpointBatchNumber;
         if (batchHashes.length != batchCount - start) revert InvalidInput();
         for (uint256 i = 0; i < batchHashes.length; i++) {
@@ -266,7 +284,7 @@ contract BatchRegistry is
     }
 
     /// @notice `commitBatch` with a batch proof. `publicValues` must be
-    ///         `abi.encode(prev_hash, commitment, prev_root, new_root)` of the preimage. The batch
+    ///         `abi.encode(prev_hash, commitment, prev_root, new_root, domainSeparator)` of the preimage. The batch
     ///         finalizes at once only when it is next in order after a final predecessor; else it
     ///         stays pending and finalizes through `finalizeBatch` or a checkpoint.
     function commitBatchWithProof(
@@ -277,7 +295,10 @@ contract BatchRegistry is
         uint256 fee
     ) external onlySequencer whenNotPaused {
         (bytes32 prevBatchHash, bytes32 commitment, bytes32 prevRoot, bytes32 newRoot) = _readCommitment(preimage);
-        if (keccak256(publicValues) != keccak256(abi.encode(prevBatchHash, commitment, prevRoot, newRoot))) {
+        if (
+            keccak256(publicValues)
+                != keccak256(abi.encode(prevBatchHash, commitment, prevRoot, newRoot, domainSeparator))
+        ) {
             revert InvalidProof();
         }
 
@@ -400,7 +421,8 @@ contract BatchRegistry is
     }
 
     /// @notice Answers a challenge with a batch proof. `publicValues` is
-    ///         `abi.encode(prevBatchHash, commitment, prevRoot, newRoot)`. The sequencer was correct
+    ///         `abi.encode(prevBatchHash, commitment, prevRoot, newRoot, domainSeparator)`; a proof of
+    ///         another domain is refused (`InvalidProof`). The sequencer was correct
     ///         when `newRoot` is the batch's stored root and `prevRoot` the stored root of its
     ///         predecessor: the bond goes to the sequencer and the batch finalizes later through
     ///         `finalizeBatch` or a checkpoint. Otherwise the batch is rejected and the bond goes to
@@ -416,8 +438,14 @@ contract BatchRegistry is
 
         zkVerifier.verifyProof(fraudProofVKey, publicValues, proofBytes);
 
-        (bytes32 provedPrevHash, bytes32 provedCommitment, bytes32 provedPrevRoot, bytes32 provedNewRoot) =
-            abi.decode(publicValues, (bytes32, bytes32, bytes32, bytes32));
+        (
+            bytes32 provedPrevHash,
+            bytes32 provedCommitment,
+            bytes32 provedPrevRoot,
+            bytes32 provedNewRoot,
+            bytes32 provedDomain
+        ) = abi.decode(publicValues, (bytes32, bytes32, bytes32, bytes32, bytes32));
+        if (provedDomain != domainSeparator) revert InvalidProof();
 
         bytes32 provedBatchHash = EfficientHashLib.sha2(abi.encodePacked(provedPrevHash, provedCommitment));
         if (provedBatchHash != batchHash) revert InvalidProof();
@@ -570,7 +598,8 @@ contract BatchRegistry is
     ///         every batch of it that is not finalized yet, in order, with fee dispatch. A challenge
     ///         on a batch in the range is cleared and its bond credited to the sequencer, as
     ///         `resolveChallenge` does when the sequencer was correct.
-    /// @param  publicValues `abi.encode(startHash, startIntegrityRoot, endHash, rootsDigest)`.
+    /// @param  publicValues `abi.encode(startHash, startIntegrityRoot, endHash, rootsDigest, domainSeparator)`;
+    ///         a proof of another domain is refused (`InvalidProof`).
     ///         `startHash` is the `prev_hash` of the first proved batch and must be
     ///         `lastCheckpointBatchHash`; `startIntegrityRoot` is that batch's `prev_root`, the stored
     ///         root of the start batch. `endHash` is the last proved batch. `rootsDigest` is
@@ -583,8 +612,9 @@ contract BatchRegistry is
     {
         zkVerifier.verifyProof(checkpointVKey, publicValues, proofBytes);
 
-        (bytes32 startHash, bytes32 startIntegrityRoot, bytes32 endHash, bytes32 rootsDigest) =
-            abi.decode(publicValues, (bytes32, bytes32, bytes32, bytes32));
+        (bytes32 startHash, bytes32 startIntegrityRoot, bytes32 endHash, bytes32 rootsDigest, bytes32 domain) =
+            abi.decode(publicValues, (bytes32, bytes32, bytes32, bytes32, bytes32));
+        if (domain != domainSeparator) revert InvalidProof();
 
         if (startHash != lastCheckpointBatchHash) revert ChainBroken();
         uint256 startNumber = lastCheckpointBatchNumber;
@@ -783,5 +813,5 @@ contract BatchRegistry is
 
     receive() external payable {}
 
-    uint256[28] private __gap;
+    uint256[27] private __gap;
 }

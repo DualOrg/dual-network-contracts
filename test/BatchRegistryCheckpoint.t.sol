@@ -78,6 +78,8 @@ abstract contract CheckpointFixture is Test {
     event MaxCheckpointBatchesUpdated(uint256 oldMaximum, uint256 newMaximum);
 
     bytes32[] internal hashes; // hashes[n] = hash of batch n; hashes[0] = bytes32(0)
+    bytes32 internal domain; // domainSeparator() of the registry under test
+    string internal constant NAME = "SmartToken Network";
 
     function setUp() public {
         vm.warp(1_000_000);
@@ -85,9 +87,10 @@ abstract contract CheckpointFixture is Test {
         dispatcher = new CkptDispatcher();
         reg = BatchRegistry(payable(address(new ERC1967Proxy(address(new BatchRegistry()), _initData()))));
         vm.startPrank(owner);
-        reg.reinitializeCheckpoints(new bytes32[](0), MIN_BOND, MAX_BATCHES);
+        reg.reinitializeCheckpoints(new bytes32[](0), MIN_BOND, MAX_BATCHES, NAME);
         reg.setFeeDispatcher(address(dispatcher));
         vm.stopPrank();
+        domain = reg.domainSeparator();
         hashes.push(bytes32(0));
     }
 
@@ -132,7 +135,7 @@ abstract contract CheckpointFixture is Test {
     }
 
     function _pv(uint256 start, uint256 end) internal view returns (bytes memory) {
-        return abi.encode(hashes[start], _root(start), hashes[end], _digest(start, end));
+        return abi.encode(hashes[start], _root(start), hashes[end], _digest(start, end), domain);
     }
 
     /// @dev A V1 proxy with 4 batches: 1 and 2 finalized by the window, a phase A checkpoint to
@@ -168,8 +171,9 @@ abstract contract CheckpointFixture is Test {
         address impl = address(new BatchRegistry());
         vm.prank(owner);
         v1.upgradeToAndCall(
-            impl, abi.encodeCall(BatchRegistry.reinitializeCheckpoints, (pending, MIN_BOND, MAX_BATCHES))
+            impl, abi.encodeCall(BatchRegistry.reinitializeCheckpoints, (pending, MIN_BOND, MAX_BATCHES, NAME))
         );
+        domain = BatchRegistry(payable(address(v1))).domainSeparator();
     }
 }
 
@@ -286,7 +290,7 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
 
     function test_FinalizeCheckpoint_RevertsOnUnknownEndHash() public {
         _commit(address(reg), 1);
-        bytes memory pv = abi.encode(bytes32(0), bytes32(0), keccak256("unknown"), bytes32(0));
+        bytes memory pv = abi.encode(bytes32(0), bytes32(0), keccak256("unknown"), bytes32(0), domain);
         vm.expectRevert(BatchRegistry.InvalidInput.selector);
         reg.finalizeCheckpoint("p", pv, "uri");
     }
@@ -301,14 +305,14 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
             reg.finalizeCheckpoint("p", pv, "uri");
         }
         vm.expectRevert(BatchRegistry.InvalidInput.selector);
-        reg.finalizeCheckpoint("p", abi.encode(hashes[2], _root(2), hashes[1], _root(1)), "uri");
+        reg.finalizeCheckpoint("p", abi.encode(hashes[2], _root(2), hashes[1], _root(1), domain), "uri");
     }
 
     function test_FinalizeCheckpoint_RevertsOnWrongStartIntegrityRoot() public {
         _commit(address(reg), 2);
         reg.finalizeCheckpoint("p", _pv(0, 1), "uri");
         {
-            bytes memory pv = abi.encode(hashes[1], keccak256("wrong"), hashes[2], _digest(1, 2));
+            bytes memory pv = abi.encode(hashes[1], keccak256("wrong"), hashes[2], _digest(1, 2), domain);
             vm.expectRevert(BatchRegistry.InvalidProof.selector);
             reg.finalizeCheckpoint("p", pv, "uri");
         }
@@ -319,12 +323,12 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         // A digest that differs in the middle root, and one that leaves the end root out.
         bytes32 wrongMiddle = sha256(abi.encodePacked(_root(1), keccak256("wrong"), _root(3)));
         {
-            bytes memory pv = abi.encode(bytes32(0), bytes32(0), hashes[3], wrongMiddle);
+            bytes memory pv = abi.encode(bytes32(0), bytes32(0), hashes[3], wrongMiddle, domain);
             vm.expectRevert(BatchRegistry.InvalidProof.selector);
             reg.finalizeCheckpoint("p", pv, "uri");
         }
         {
-            bytes memory pv = abi.encode(bytes32(0), bytes32(0), hashes[3], _digest(0, 2));
+            bytes memory pv = abi.encode(bytes32(0), bytes32(0), hashes[3], _digest(0, 2), domain);
             vm.expectRevert(BatchRegistry.InvalidProof.selector);
             reg.finalizeCheckpoint("p", pv, "uri");
         }
@@ -349,7 +353,9 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         }
         assertTrue(reg.getBatchInfo(hashes[2]).isChallenged);
 
-        reg.resolveChallenge(hashes[2], "p", abi.encode(hashes[1], Commitments.commitment(p2), _root(1), _root(2)));
+        reg.resolveChallenge(
+            hashes[2], "p", abi.encode(hashes[1], Commitments.commitment(p2), _root(1), _root(2), domain)
+        );
         assertEq(reg.pendingWithdrawals(challenger), BOND);
         assertEq(reg.pendingWithdrawals(sequencer), 0);
         assertFalse(reg.getBatchInfo(hashes[2]).isFinalized);
@@ -523,6 +529,7 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         vm.setEnv("PENDING_BATCH_HASHES", string.concat(vm.toString(hashes[3]), ",", vm.toString(hashes[4])));
         vm.setEnv("MIN_CHALLENGE_BOND", vm.toString(MIN_BOND));
         vm.setEnv("MAX_CHECKPOINT_BATCHES", vm.toString(MAX_BATCHES));
+        vm.setEnv("DOMAIN_NAME", NAME);
 
         new UpgradeBatchRegistry().run();
 
@@ -576,6 +583,14 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         assertEq(r.batchHashByNumber(3), hashes[3]);
         vm.expectRevert(BatchRegistry.UseFinalizeCheckpoint.selector);
         r.recordCheckpoint("p", "", "uri");
+        // No domain separator before step 9: a proof of the real domain is refused.
+        assertEq(r.domainSeparator(), bytes32(0));
+        {
+            bytes memory pv = _pv(1, 3);
+            vm.expectRevert(BatchRegistry.InvalidProof.selector);
+            r.finalizeCheckpoint("p", pv, "uri");
+        }
+        domain = bytes32(0);
         {
             bytes memory pv = _pv(1, 3); // batch 2, anchored before the upgrade, has no entry
             vm.expectRevert(BatchRegistry.ChainBroken.selector);
@@ -587,9 +602,10 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         vm.startPrank(owner);
         r.pause();
         r.setCheckpointState(hashes[3], 3);
-        r.reinitializeCheckpoints(new bytes32[](0), MIN_BOND, MAX_BATCHES);
+        r.reinitializeCheckpoints(new bytes32[](0), MIN_BOND, MAX_BATCHES, NAME);
         r.unpause();
         vm.stopPrank();
+        domain = r.domainSeparator();
         Vm.Log[] memory logs = vm.getRecordedLogs();
         uint256 rewrite = type(uint256).max;
         uint256 started = type(uint256).max;
@@ -635,13 +651,13 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         vm.prank(owner);
         vm.expectRevert(BatchRegistry.InvalidInput.selector);
         v1.upgradeToAndCall(
-            impl, abi.encodeCall(BatchRegistry.reinitializeCheckpoints, (swapped, MIN_BOND, MAX_BATCHES))
+            impl, abi.encodeCall(BatchRegistry.reinitializeCheckpoints, (swapped, MIN_BOND, MAX_BATCHES, NAME))
         );
 
         vm.prank(owner);
         vm.expectRevert(BatchRegistry.InvalidInput.selector);
         v1.upgradeToAndCall(
-            impl, abi.encodeCall(BatchRegistry.reinitializeCheckpoints, (_pending(3, 3), MIN_BOND, MAX_BATCHES))
+            impl, abi.encodeCall(BatchRegistry.reinitializeCheckpoints, (_pending(3, 3), MIN_BOND, MAX_BATCHES, NAME))
         );
 
         bytes32[] memory unknown = _pending(3, 4);
@@ -649,7 +665,7 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         vm.prank(owner);
         vm.expectRevert(BatchRegistry.InvalidInput.selector);
         v1.upgradeToAndCall(
-            impl, abi.encodeCall(BatchRegistry.reinitializeCheckpoints, (unknown, MIN_BOND, MAX_BATCHES))
+            impl, abi.encodeCall(BatchRegistry.reinitializeCheckpoints, (unknown, MIN_BOND, MAX_BATCHES, NAME))
         );
     }
 
@@ -700,26 +716,27 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         vm.prank(owner);
         vm.expectRevert(BatchRegistry.BondBelowMinimum.selector);
         v1.upgradeToAndCall(
-            impl, abi.encodeCall(BatchRegistry.reinitializeCheckpoints, (_pending(3, 4), BOND + 1, MAX_BATCHES))
+            impl, abi.encodeCall(BatchRegistry.reinitializeCheckpoints, (_pending(3, 4), BOND + 1, MAX_BATCHES, NAME))
         );
     }
 
     function test_Reinitialize_RunsOnceAndOnlyForOwner() public {
         vm.prank(owner);
         vm.expectRevert(Initializable.InvalidInitialization.selector);
-        reg.reinitializeCheckpoints(new bytes32[](0), MIN_BOND, MAX_BATCHES);
+        reg.reinitializeCheckpoints(new bytes32[](0), MIN_BOND, MAX_BATCHES, NAME);
 
         BatchRegistry fresh =
             BatchRegistry(payable(address(new ERC1967Proxy(address(new BatchRegistry()), _initData()))));
         vm.prank(challenger);
         vm.expectRevert(abi.encodeWithSelector(OwnableUpgradeable.OwnableUnauthorizedAccount.selector, challenger));
-        fresh.reinitializeCheckpoints(new bytes32[](0), MIN_BOND, MAX_BATCHES);
+        fresh.reinitializeCheckpoints(new bytes32[](0), MIN_BOND, MAX_BATCHES, NAME);
     }
 
     /// @dev Every V1 slot keeps its value; only the three new variables taken from `__gap`
     ///      (slots 18-20) change, and the OpenZeppelin namespaced slots keep theirs except the
-    ///      initialized version. The hardening variables (slots 21-22) start at zero, and the
-    ///      fields appended to `BatchInfo` read zero on every batch committed before the upgrade.
+    ///      initialized version. The hardening variables (slots 21-22) start at zero, the domain
+    ///      separator (slot 23) is set by the reinitializer, and the fields appended to `BatchInfo`
+    ///      read zero on every batch committed before the upgrade.
     function test_Upgrade_KeepsEveryStorageSlot() public {
         hashes = [bytes32(0)];
         BatchRegistryV1 v1 = _v1Proxy();
@@ -753,6 +770,7 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         for (uint256 i = 0; i < 51; i++) {
             if (i == 19) assertEq(uint256(vm.load(proxy, bytes32(i))), MIN_BOND, "minChallengeBond slot");
             else if (i == 20) assertEq(uint256(vm.load(proxy, bytes32(i))), MAX_BATCHES, "maxCheckpointBatches slot");
+            else if (i == 23) assertEq(vm.load(proxy, bytes32(i)), domain, "domainSeparator slot");
             else assertEq(vm.load(proxy, bytes32(i)), before[i], "slot changed");
         }
         for (uint256 i = 0; i < 4; i++) {

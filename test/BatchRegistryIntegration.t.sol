@@ -102,7 +102,7 @@ contract BatchRegistryIntegrationTest is Test {
 
     function _commitFinalizedBatch(bytes32 root, uint256 fee) internal returns (bytes32) {
         bytes memory p = Commitments.next(reg, root);
-        bytes memory pv = Commitments.publicValues(p);
+        bytes memory pv = Commitments.publicValues(reg, p);
         vm.prank(sequencer);
         reg.commitBatchWithProof(p, "proof", pv, "uri", fee);
         return Commitments.batchHash(p);
@@ -151,7 +151,7 @@ contract BatchRegistryIntegrationTest is Test {
         assertEq(reg.totalActiveBonds(), BOND);
 
         // Resolve with a fraud proof (proved root != committed root).
-        bytes memory pv = abi.encode(bytes32(0), c, bytes32(0), keccak256("fraudRoot"));
+        bytes memory pv = abi.encode(bytes32(0), c, bytes32(0), keccak256("fraudRoot"), bytes32(0));
         reg.resolveChallenge(bh, "proof", pv);
 
         // Challenger is made whole; contract halts (haltOnFraud default true).
@@ -178,7 +178,7 @@ contract BatchRegistryIntegrationTest is Test {
         attacker.challenge(bh, BOND);
 
         // Fraud resolution credits the attacker's pending balance.
-        bytes memory pv = abi.encode(bytes32(0), c, bytes32(0), keccak256("fraud"));
+        bytes memory pv = abi.encode(bytes32(0), c, bytes32(0), keccak256("fraud"), bytes32(0));
         reg.resolveChallenge(bh, "proof", pv);
 
         attacker.claim();

@@ -12,6 +12,7 @@ import {BatchRegistry} from "../src/BatchRegistry.sol";
 ///   BATCH_REGISTRY_PROXY_ADDRESS – address of the deployed BatchRegistry proxy
 ///   MIN_CHALLENGE_BOND           – challenge bond floor in wei
 ///   MAX_CHECKPOINT_BATCHES       – longest range one checkpoint may cover
+///   DOMAIN_NAME                  – EIP-712 domain name: "SmartToken Network" or "SmartToken Sandbox"
 ///
 /// Optional env vars:
 ///   PENDING_BATCH_HASHES         – comma-separated hashes of every batch after the last checkpoint,
@@ -37,6 +38,7 @@ contract UpgradeBatchRegistry is Script {
         bytes32[] memory pending = vm.envOr("PENDING_BATCH_HASHES", ",", new bytes32[](0));
         uint256 minChallengeBond = vm.envUint("MIN_CHALLENGE_BOND");
         uint256 maxCheckpointBatches = vm.envUint("MAX_CHECKPOINT_BATCHES");
+        string memory domainName = vm.envString("DOMAIN_NAME");
 
         BatchRegistry registry = BatchRegistry(payable(proxy));
         require(registry.owner() == deployer, "UpgradeBatchRegistry: deployer is not proxy owner");
@@ -55,9 +57,11 @@ contract UpgradeBatchRegistry is Script {
         console2.log("batch hashes to backfill    :", pending.length);
         console2.log("minChallengeBond            :", minChallengeBond);
         console2.log("maxCheckpointBatches        :", maxCheckpointBatches);
+        console2.log("domain name                 :", domainName);
 
-        bytes memory initData =
-            abi.encodeCall(BatchRegistry.reinitializeCheckpoints, (pending, minChallengeBond, maxCheckpointBatches));
+        bytes memory initData = abi.encodeCall(
+            BatchRegistry.reinitializeCheckpoints, (pending, minChallengeBond, maxCheckpointBatches, domainName)
+        );
 
         vm.startBroadcast(deployer);
         BatchRegistry newImpl = new BatchRegistry();

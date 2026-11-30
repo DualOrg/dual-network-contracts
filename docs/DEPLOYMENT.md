@@ -71,11 +71,11 @@ Verification targets broadcast and verify in one command. Set `VERIFIER_URL`; ad
 
 Each has `dry-run-` and `verify-` variants. The broadcasting deployer must be the proxy owner. `upgrade-batch-registry` and `verify-upgrade-batch-registry` refuse to run: the BatchRegistry checkpoint upgrade only simulates (below).
 
-A fresh BatchRegistry from the standalone `DeployBatchRegistry` script must get one owner call after deployment: `reinitializeCheckpoints([], minChallengeBond, maxCheckpointBatches)`. Until then `minChallengeBond` and `maxCheckpointBatches` are `0`: `setChallengeConfig` accepts any bond and every `finalizeCheckpoint` reverts with `CheckpointRangeTooLong`. `DeployAll` makes the call itself, with `MIN_CHALLENGE_BOND` (default: the challenge bond) and `MAX_CHECKPOINT_BATCHES` (default `100`).
+A fresh BatchRegistry from the standalone `DeployBatchRegistry` script must get one owner call after deployment: `reinitializeCheckpoints([], minChallengeBond, maxCheckpointBatches, domainName)`. Until then `minChallengeBond` and `maxCheckpointBatches` are `0` and `domainSeparator` is zero: `setChallengeConfig` accepts any bond, every `finalizeCheckpoint` reverts, and every proof is refused. `DeployAll` makes the call itself, with `MIN_CHALLENGE_BOND` (default: the challenge bond), `MAX_CHECKPOINT_BATCHES` (default `100`) and `DOMAIN_NAME` (required: `SmartToken Network` or `SmartToken Sandbox`).
 
 ### BatchRegistry checkpoint upgrade
 
-The upgrade replaces the constant `MIN_CHALLENGE_BOND` with an owner-set floor, adds `finalizeCheckpoint` and makes `recordCheckpoint` revert. `reinitializeCheckpoints` (`reinitializer(2)`) sets the floor and the checkpoint bound, backfills `batchHashByNumber` for every batch after the last checkpoint, and emits `FinalizingCheckpointsStarted(lastCheckpointBatchHash, lastCheckpointBatchNumber)`. The verifier reads the registry log from the cutover block and accepts the one `CheckpointStateRewritten` only before that start event; `reinitializer(2)` cannot run again.
+The upgrade replaces the constant `MIN_CHALLENGE_BOND` with an owner-set floor, adds `finalizeCheckpoint` and makes `recordCheckpoint` revert. `reinitializeCheckpoints` (`reinitializer(2)`) sets the floor, the checkpoint bound and the EIP-712 domain separator ([CONTRACTS.md](CONTRACTS.md#batchregistry-domain-separator)), backfills `batchHashByNumber` for every batch after the last checkpoint, and emits `FinalizingCheckpointsStarted(lastCheckpointBatchHash, lastCheckpointBatchNumber)`. The verifier reads the registry log from the cutover block and accepts the one `CheckpointStateRewritten` only before that start event; `reinitializer(2)` cannot run again.
 
 Before either path, check that the proxy's `_initialized` version (the low 8 bytes of the OpenZeppelin `Initializable` slot) is below 2, read-only:
 
@@ -88,9 +88,9 @@ cast storage "$BATCH_REGISTRY_PROXY_ADDRESS" 0xf0c57e16840df040f15088dc2f81fe391
 The protocol V4 cutover (smarttoken `services/proofs/docs/operations.md`, "Cutover to protocol V4", steps 5 and 9; protocol V4 spec 12.1) upgrades in two parts. The V4 sequencer does not start, and so does not anchor the genesis batch `N`, while `maxCheckpointBatches()` is below its `checkpoints.max_batches`; `setCheckpointState(hash(N), batchNumber(N))` needs `N` anchored; and `reinitializeCheckpoints` must follow it.
 
 1. Cutover step 5, after the V3 drain (`highestFinalizedBatchNumber() == batchCount()`), owner: deploy the implementation (`src/BatchRegistry.sol:BatchRegistry`), compare its storage layout with `forge inspect BatchRegistry storageLayout`, then `upgradeToAndCall(implementation, "")` with no init data (no initializer runs), `setMaxCheckpointBatches(m)`, `setChallengeConfig(window, bond)`, `setChallengeResolutionWindow(w)` and `setVKeys(fraudKey, checkpointKey)`. From here `commitBatch` takes only a version 4 commitment preimage, so no V3 batch can be anchored: the drain must be complete. The genesis batch `N` is the first commit after the upgrade; its predecessor is a pre-upgrade batch, so its `prev_root = G` is not compared with the V3 root ([CONTRACTS.md](CONTRACTS.md#batchregistry-batches-and-challenges)).
-2. Cutover step 9, once `N` is anchored, owner, in one pause window: `pause()`, `setCheckpointState(hash(N), batchNumber(N))`, `reinitializeCheckpoints(batchHashes, minChallengeBond, m)`, `unpause()`. `batchHashes` holds the batches anchored after `N`, normally none (`[]`); `minChallengeBond` must not be above `bond`.
+2. Cutover step 9, once `N` is anchored, owner, in one pause window: `pause()`, `setCheckpointState(hash(N), batchNumber(N))`, `reinitializeCheckpoints(batchHashes, minChallengeBond, m, domainName)`, `unpause()`. `batchHashes` holds the batches anchored after `N`, normally none (`[]`); `minChallengeBond` must not be above `bond`; `domainName` is `SmartToken Network` (production) or `SmartToken Sandbox`.
 
-Between the two parts the registry is safe: `commitBatch` writes `batchHashByNumber` for every new batch, the drain left no batch to finalize before `N`, `recordCheckpoint` reverts, and a `finalizeCheckpoint` from the phase A start reverts (`ChainBroken`: the batches anchored before the upgrade have no `batchHashByNumber` entry). `minChallengeBond` is `0` until part 2, so `setChallengeConfig` checks no floor there. `test_SplitUpgrade_CutoverOrder` (`test/BatchRegistryCheckpoint.t.sol`) runs this path.
+Between the two parts the registry is safe: `commitBatch` writes `batchHashByNumber` for every new batch, the drain left no batch to finalize before `N`, `recordCheckpoint` reverts, and every proof path refuses (`InvalidProof`: `domainSeparator` is zero until part 2; and a `finalizeCheckpoint` from the phase A start would also revert with `ChainBroken`, the batches anchored before the upgrade have no `batchHashByNumber` entry). A challenge of `N` opened before part 2 cannot be answered until part 2 runs, so part 2 must follow within `challengeResolutionWindow`. `minChallengeBond` is `0` until part 2, so `setChallengeConfig` checks no floor there. `test_SplitUpgrade_CutoverOrder` (`test/BatchRegistryCheckpoint.t.sol`) runs this path.
 
 #### The atomic path
 
@@ -113,7 +113,7 @@ Between the two parts the registry is safe: `commitBatch` writes `batchHashByNum
 
    ```shell
    BATCH_REGISTRY_PROXY_ADDRESS=0x... DEPLOYER_ADDRESS=<owner> PENDING_BATCH_HASHES=0x...,0x... \
-   MIN_CHALLENGE_BOND=<wei> MAX_CHECKPOINT_BATCHES=100 make dry-run-upgrade-batch-registry
+   MIN_CHALLENGE_BOND=<wei> MAX_CHECKPOINT_BATCHES=100 DOMAIN_NAME="SmartToken Network" make dry-run-upgrade-batch-registry
    ```
 
    The script logs the `data` argument of `upgradeToAndCall`. Read the simulated gas of `upgradeToAndCall` before sending; it must stay well below the block gas limit.
@@ -165,5 +165,5 @@ For a complete deployment, verify:
 5. `Staking.feeDispatcher()` equals the FeeDispatcher proxy.
 6. FeeDispatcher recipients and total basis points match the approved allocation.
 7. Ledger treasury, dispatcher split, and `SENDER_ROLE` assignments are correct.
-8. BatchRegistry verifier, vkeys, sequencer, challenge window, challenge bond, `minChallengeBond`, `maxCheckpointBatches`, `challengeResolutionWindow` and `pauser` are correct, and its owner is the timelock (`owner()`, the timelock's `getMinDelay()` and the Safe's proposer and executor roles).
+8. BatchRegistry verifier, vkeys, sequencer, challenge window, challenge bond, `minChallengeBond`, `maxCheckpointBatches`, `challengeResolutionWindow`, `pauser` and `domainSeparator` (the EIP-712 value for the network name and the proxy address) are correct, and its owner is the timelock (`owner()`, the timelock's `getMinDelay()` and the Safe's proposer and executor roles).
 9. BridgedNFTs sequencer and base URI are correct.

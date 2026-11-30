@@ -17,7 +17,7 @@ All contracts are initialized behind UUPS proxies. The implementation constructo
 
 | Contract | Initializer inputs | Required constraints |
 | --- | --- | --- |
-| `BatchRegistry` | owner, sequencer, SP1 verifier, fraud/checkpoint vkeys, challenge window, challenge bond; then `reinitializeCheckpoints` (pending batch hashes, bond floor, `maxCheckpointBatches`) | Non-zero owner/sequencer/verifier, non-zero window. `reinitializeCheckpoints` is owner-only, runs once, and needs the bond at or above the floor, a non-zero floor and `maxCheckpointBatches`, and the hash of every batch after the last checkpoint. |
+| `BatchRegistry` | owner, sequencer, SP1 verifier, fraud/checkpoint vkeys, challenge window, challenge bond; then `reinitializeCheckpoints` (pending batch hashes, bond floor, `maxCheckpointBatches`, EIP-712 domain name) | Non-zero owner/sequencer/verifier, non-zero window. `reinitializeCheckpoints` is owner-only, runs once, and needs the bond at or above the floor, a non-zero floor and `maxCheckpointBatches`, and the hash of every batch after the last checkpoint. |
 | `FeeDispatcher` | owner, vault, batch registry, ledger | Owner is required; topology addresses may be zero and configured later. |
 | `Ledger` | owner/admin, fee dispatcher, sender, treasury | Owner/admin, sender, and treasury are required; dispatcher may be zero. |
 | `Staking` | owner, fee dispatcher, rewards duration | Owner and dispatcher are required; duration must be between one hour and 30 days. |
@@ -52,21 +52,37 @@ All contracts are initialized behind UUPS proxies. The implementation constructo
 
 Each batch stores its predecessor (`prevBatchHash`) and the challenge window at its commit (`window`); a later `setChallengeConfig` changes only the batches committed after it. A batch committed before the upgrade (`window == 0`) uses the current `challengeWindow`.
 
-`commitBatchWithProof` also requires `publicValues == abi.encode(prev_hash, commitment, prev_root, new_root)` of the preimage (128 bytes, else `InvalidProof`) and a valid proof against `fraudProofVKey`. The batch finalizes at once only when it is next in order (below); otherwise it stays pending and finalizes through `finalizeBatch` or a checkpoint.
+`commitBatchWithProof` also requires `publicValues == abi.encode(prev_hash, commitment, prev_root, new_root, domainSeparator)` of the preimage (160 bytes, else `InvalidProof`) and a valid proof against `fraudProofVKey`. The batch finalizes at once only when it is next in order (below); otherwise it stays pending and finalizes through `finalizeBatch` or a checkpoint.
 
 **Finality in order.** A batch finalizes (`finalizeBatch` after its window, `finalizeCheckpoint`, or `commitBatchWithProof`) only when it is not rejected (else `BatchIsRejected`), its number is `highestFinalizedBatchNumber + 1`, and, for a batch committed after the upgrade, its predecessor is final or is the zero hash (else `ChainBroken`). A rejected batch therefore never finalizes, and neither does any batch after it, whatever the owner sets as `highestFinalizedBatchNumber`.
 
 **Challenges.** `challengeBatch` (inside the batch's window, bond at least `challengeBond`) records `challengeDeadline = now + challengeResolutionWindow`. The owner sets `challengeResolutionWindow` at or above `MIN_CHALLENGE_RESOLUTION_WINDOW` (1 day), which is also its value while unset. A rejected batch cannot be challenged.
 
-- `resolveChallenge(batchHash, proofBytes, publicValues)` (anyone, blocked while paused) verifies the batch proof, `publicValues = abi.encode(prevBatchHash, commitment, prevRoot, newRoot)`, with `sha256(prevBatchHash || commitment) == batchHash`. The sequencer was correct when `newRoot` is the batch's stored root and `prevRoot` the stored root of `prevBatchHash` (not compared for a predecessor committed before the upgrade): the bond goes to the sequencer. Otherwise the batch is rejected (`BatchRejected`, `FraudDetected`), the bond goes to the challenger and, with `haltOnFraud`, the registry pauses. Either way the challenge is cleared and nothing finalizes: the batch finalizes later through `finalizeBatch` or a checkpoint.
+- `resolveChallenge(batchHash, proofBytes, publicValues)` (anyone, blocked while paused) verifies the batch proof, `publicValues = abi.encode(prevBatchHash, commitment, prevRoot, newRoot, domainSeparator)`, with the registry's `domainSeparator` and `sha256(prevBatchHash || commitment) == batchHash` (else `InvalidProof`, the challenge stays open). The sequencer was correct when `newRoot` is the batch's stored root and `prevRoot` the stored root of `prevBatchHash` (not compared for a predecessor committed before the upgrade): the bond goes to the sequencer. Otherwise the batch is rejected (`BatchRejected`, `FraudDetected`), the bond goes to the challenger and, with `haltOnFraud`, the registry pauses. Either way the challenge is cleared and nothing finalizes: the batch finalizes later through `finalizeBatch` or a checkpoint.
 - `expireChallenge(batchHash)` (anyone, blocked while paused), at or after the deadline without a resolution: the batch is rejected (`ChallengeExpired`, `BatchRejected`), the bond goes to the challenger and the registry pauses. A challenge opened before the upgrade has no stored deadline; it expires at the batch's `timestamp + window + MIN_CHALLENGE_RESOLUTION_WINDOW`. `resolveChallenge` still answers a challenge after its deadline until someone expires it.
 
 **Recovery from a rejected batch** is an owner action through the timelock, not a contract function: `pause()`, `setBatchState(hash of the last good batch, its root, batchCount())`, `unpause()`; the sequencer then anchors a new batch on the last good one. The rejected batch and the batches anchored after it stay on record and never finalize; their numbers keep their `batchHashByNumber` entries, so a checkpoint range that spans them reverts, and the owner also rewrites the checkpoint start (`setCheckpointState`) past them. Every such step waits for the timelock delay.
 
+## BatchRegistry Domain Separator
+
+The protocol's EIP-712 domain (protocol V4 spec, section 5) names this registry proxy as `verifyingContract`, and the batch and checkpoint programs commit its separator as the last public value:
+
+```text
+domainSeparator = keccak256(abi.encode(
+    keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
+    keccak256(bytes(name)),   // "SmartToken Network" (production) or "SmartToken Sandbox"
+    keccak256("1"),
+    6300,                     // DOMAIN_CHAIN_ID: the Dual Network chain of the accounts, not block.chainid
+    address(proxy)))
+```
+
+`reinitializeCheckpoints` stores it once, from its `domainName` argument (one of the two names, else `InvalidInput`) and the proxy's own address; there is no setter. `commitBatchWithProof`, `resolveChallenge` and `finalizeCheckpoint` refuse a proof whose separator differs (`InvalidProof`), so a proof made for another registry (sandbox, a test deployment) does not count here. Until `reinitializeCheckpoints` runs the separator is zero and every proof path refuses.
+
 ## BatchRegistry Checkpoints
 
-`finalizeCheckpoint(proofBytes, publicValues, dataUri)` verifies an SP1 proof against `checkpointVKey` over the batch range (start, end]: the start batch is the last one already covered, the end batch the last one proved. `publicValues` is `abi.encode(bytes32 startHash, bytes32 startIntegrityRoot, bytes32 endHash, bytes32 rootsDigest)`:
+`finalizeCheckpoint(proofBytes, publicValues, dataUri)` verifies an SP1 proof against `checkpointVKey` over the batch range (start, end]: the start batch is the last one already covered, the end batch the last one proved. `publicValues` is `abi.encode(bytes32 startHash, bytes32 startIntegrityRoot, bytes32 endHash, bytes32 rootsDigest, bytes32 domainSeparator)`:
 
+- `domainSeparator` must equal the registry's (else `InvalidProof`);
 - `startHash` is the `prev_hash` of the first proved batch and must equal `lastCheckpointBatchHash`;
 - `startIntegrityRoot` is the `prev_root` of the first proved batch, the stored root of the start batch;
 - `endHash` is the hash of the last proved batch;

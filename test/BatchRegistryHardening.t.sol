@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
+import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {PausableUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
 import {OwnableUpgradeable} from "@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol";
 import {BatchRegistry} from "../src/BatchRegistry.sol";
@@ -28,13 +29,13 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
     /// @dev Public values of the honest proof of batch n (committed by `_commit`).
     function _batchPv(uint256 n) internal view returns (bytes memory) {
         bytes memory p = Commitments.preimage(uint64(n), hashes[n - 1], _root(n - 1), _root(n));
-        return Commitments.publicValues(p);
+        return Commitments.publicValues(reg, p);
     }
 
     /// @dev Public values that prove batch n's commitment with another new root.
     function _fraudPv(uint256 n) internal view returns (bytes memory) {
         bytes memory p = Commitments.preimage(uint64(n), hashes[n - 1], _root(n - 1), _root(n));
-        return abi.encode(hashes[n - 1], Commitments.commitment(p), _root(n - 1), bytes32(uint256(0xdead)));
+        return abi.encode(hashes[n - 1], Commitments.commitment(p), _root(n - 1), bytes32(uint256(0xdead)), domain);
     }
 
     // ── fix 1 and 2: root continuity ──────────────────────────────────────────
@@ -46,7 +47,7 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         reg.finalizeBatch(hashes[1]);
 
         bytes memory p = Commitments.preimage(2, hashes[1], bytes32(0), keccak256("r"));
-        bytes memory pv = Commitments.publicValues(p);
+        bytes memory pv = Commitments.publicValues(reg, p);
         vm.prank(sequencer);
         vm.expectRevert(BatchRegistry.ChainBroken.selector);
         reg.commitBatchWithProof(p, "p", pv, "u", 0);
@@ -54,12 +55,12 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
 
     function test_CommitWithProof_RefusesPublicValuesOfAnotherPrevRoot() public {
         bytes memory p = Commitments.next(reg, _root(1));
-        bytes memory pv = abi.encode(bytes32(0), Commitments.commitment(p), keccak256("other"), _root(1));
+        bytes memory pv = abi.encode(bytes32(0), Commitments.commitment(p), keccak256("other"), _root(1), domain);
         vm.prank(sequencer);
         vm.expectRevert(BatchRegistry.InvalidProof.selector);
         reg.commitBatchWithProof(p, "p", pv, "u", 0);
-        // A 96-byte (old) public value is refused too.
-        pv = abi.encode(bytes32(0), Commitments.commitment(p), _root(1));
+        // A 128-byte public value (no domain separator) is refused too.
+        pv = abi.encode(bytes32(0), Commitments.commitment(p), bytes32(0), _root(1));
         vm.prank(sequencer);
         vm.expectRevert(BatchRegistry.InvalidProof.selector);
         reg.commitBatchWithProof(p, "p", pv, "u", 0);
@@ -116,7 +117,7 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         assertEq(_info(h2).prevBatchHash, h1);
         assertEq(reg.lastIntegrityRoot(), r2);
 
-        reg.finalizeCheckpoint("p", abi.encode(bytes32(0), bytes32(0), h2, digest), "u");
+        reg.finalizeCheckpoint("p", abi.encode(bytes32(0), bytes32(0), h2, digest, domain), "u");
         assertTrue(reg.isBatchFinalized(h2));
     }
 
@@ -126,7 +127,7 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         _commit(address(reg), 2);
         _challenge(hashes[2]);
         bytes memory p = Commitments.preimage(2, hashes[1], _root(1), _root(2));
-        bytes memory pv = abi.encode(hashes[1], Commitments.commitment(p), keccak256("other"), _root(2));
+        bytes memory pv = abi.encode(hashes[1], Commitments.commitment(p), keccak256("other"), _root(2), domain);
         reg.resolveChallenge(hashes[2], "p", pv);
         assertTrue(_info(hashes[2]).isRejected);
         assertEq(reg.pendingWithdrawals(challenger), BOND);
@@ -145,7 +146,7 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         reg.unpause();
 
         bytes memory p = Commitments.next(reg, _root(3));
-        bytes memory pv = Commitments.publicValues(p);
+        bytes memory pv = Commitments.publicValues(reg, p);
         vm.prank(sequencer);
         reg.commitBatchWithProof(p, "p", pv, "u", 0);
         bytes32 h3 = Commitments.batchHash(p);
@@ -448,6 +449,84 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         reg.pause();
     }
 
+    // ── domain separator ──────────────────────────────────────────────────────
+
+    function _registry(string memory name) internal returns (BatchRegistry r) {
+        r = BatchRegistry(payable(address(new ERC1967Proxy(address(new BatchRegistry()), _initData()))));
+        vm.prank(owner);
+        r.reinitializeCheckpoints(new bytes32[](0), MIN_BOND, MAX_BATCHES, name);
+    }
+
+    function _eip712(string memory name, address registry) internal pure returns (bytes32) {
+        return keccak256(
+            abi.encode(
+                keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
+                keccak256(bytes(name)),
+                keccak256("1"),
+                uint256(6300),
+                registry
+            )
+        );
+    }
+
+    /// @dev The expected value is off-chain EIP-712 (cast): keccak256 of abi.encode(the
+    ///      EIP712Domain type hash, keccak256("SmartToken Network"), keccak256("1"), 6300, proxy).
+    function test_DomainSeparator_MatchesOffChainEip712() public view {
+        assertEq(address(reg), 0x5991A2dF15A8F6A256D3Ec51E99254Cd3fb576A9);
+        assertEq(reg.domainSeparator(), 0xf0562c286a5e371d8296355f27abb059918c84409e53097536cb74b2d8d905b1);
+        assertEq(reg.domainSeparator(), _eip712(NAME, address(reg)));
+        assertEq(reg.DOMAIN_CHAIN_ID(), 6300);
+    }
+
+    function test_DomainSeparator_SandboxNameAndOwnAddress() public {
+        BatchRegistry sandbox = _registry("SmartToken Sandbox");
+        assertEq(sandbox.domainSeparator(), _eip712("SmartToken Sandbox", address(sandbox)));
+        assertTrue(sandbox.domainSeparator() != reg.domainSeparator());
+        // The same name on another proxy is another domain too.
+        BatchRegistry other = _registry(NAME);
+        assertEq(other.domainSeparator(), _eip712(NAME, address(other)));
+        assertTrue(other.domainSeparator() != reg.domainSeparator());
+    }
+
+    function test_Reinitialize_RefusesUnknownDomainName() public {
+        BatchRegistry fresh =
+            BatchRegistry(payable(address(new ERC1967Proxy(address(new BatchRegistry()), _initData()))));
+        vm.startPrank(owner);
+        vm.expectRevert(BatchRegistry.InvalidInput.selector);
+        fresh.reinitializeCheckpoints(new bytes32[](0), MIN_BOND, MAX_BATCHES, "SmartToken");
+        vm.expectRevert(BatchRegistry.InvalidInput.selector);
+        fresh.reinitializeCheckpoints(new bytes32[](0), MIN_BOND, MAX_BATCHES, "");
+        vm.stopPrank();
+        assertEq(fresh.domainSeparator(), bytes32(0));
+    }
+
+    /// @dev A proof made for another registry (its domain separator) is refused on every proof
+    ///      path; for resolveChallenge it is not fraud and leaves the challenge open.
+    function test_ProofOfAnotherRegistryIsRefused() public {
+        bytes32 foreign = _registry("SmartToken Sandbox").domainSeparator();
+
+        bytes memory p = Commitments.next(reg, _root(1));
+        bytes memory pv = abi.encode(bytes32(0), Commitments.commitment(p), bytes32(0), _root(1), foreign);
+        vm.prank(sequencer);
+        vm.expectRevert(BatchRegistry.InvalidProof.selector);
+        reg.commitBatchWithProof(p, "p", pv, "u", 0);
+
+        _commit(address(reg), 1);
+        _challenge(hashes[1]);
+        vm.expectRevert(BatchRegistry.InvalidProof.selector);
+        reg.resolveChallenge(hashes[1], "p", pv);
+        assertTrue(_info(hashes[1]).isChallenged);
+        assertFalse(_info(hashes[1]).isRejected);
+
+        _commit(address(reg), 1);
+        pv = abi.encode(bytes32(0), bytes32(0), hashes[2], _digest(0, 2), foreign);
+        vm.expectRevert(BatchRegistry.InvalidProof.selector);
+        reg.finalizeCheckpoint("p", pv, "u");
+        // The same values with this registry's domain pass.
+        reg.finalizeCheckpoint("p", _pv(0, 2), "u");
+        assertTrue(reg.isBatchFinalized(hashes[2]));
+    }
+
     // ── upgrade: batches committed before it ──────────────────────────────────
 
     /// @dev A legacy batch (no stored window, prev hash or deadline) uses the current window, can
@@ -460,7 +539,7 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
 
         // Batch 3 was challenged before the upgrade; its V4 answer settles the bond.
         bytes32 c3 = keccak256(abi.encode("c", uint256(3)));
-        r.resolveChallenge(hashes[3], "p", abi.encode(hashes[2], c3, _root(2), _root(3)));
+        r.resolveChallenge(hashes[3], "p", abi.encode(hashes[2], c3, _root(2), _root(3), domain));
         assertEq(r.pendingWithdrawals(sequencer), BOND);
 
         skip(WINDOW);
