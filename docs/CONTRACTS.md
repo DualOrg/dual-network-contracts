@@ -28,7 +28,7 @@ All contracts are initialized behind UUPS proxies. The implementation constructo
 
 | Contract | Privileged actors |
 | --- | --- |
-| `BatchRegistry` | Owner configures/upgrades/pauses; sequencer commits batches. |
+| `BatchRegistry` | Owner (a `TimelockController` behind the Safe, see [DEPLOYMENT.md](DEPLOYMENT.md#batchregistry-owner-timelock-and-safe)) configures/upgrades/unpauses; owner or pauser (the Safe) pauses at once; sequencer commits batches; anyone finalizes, answers a challenge with a proof, or expires an unanswered challenge. |
 | `FeeDispatcher` | Owner configures/upgrades/pauses; only configured BatchRegistry or Ledger can dispatch. |
 | `Ledger` | Owner funds/configures/upgrades/pauses; `SENDER_ROLE` processes fee records. |
 | `Staking` | Owner configures/upgrades/pauses/adds bonuses; only FeeDispatcher may send fee rewards through `receive()`. |
@@ -39,7 +39,29 @@ All contracts are initialized behind UUPS proxies. The implementation constructo
 
 - `BatchRegistry` parks failed fee dispatches for permissionless retry and reserves active challenge bonds and pending withdrawals.
 - `BatchRegistry` challenge bonds: the owner sets a floor (`setMinChallengeBond`); `setChallengeConfig` refuses a bond below it.
+- `BatchRegistry` batch rules (commit, finality, challenges): see [BatchRegistry Batches and Challenges](#batchregistry-batches-and-challenges).
 - `BatchRegistry.finalizeCheckpoint` (permissionless, proof-gated) finalizes batches with a validity checkpoint; see below. `recordCheckpoint` reverts with `UseFinalizeCheckpoint`.
+
+## BatchRegistry Batches and Challenges
+
+**Commit.** `commitBatch(preimage, dataUri, fee)` and `commitBatchWithProof(preimage, proofBytes, publicValues, dataUri, fee)` take the 164-byte Borsh batch commitment preimage (protocol V4 spec 9.1). The registry requires `version == 4` (bytes 0-3, `u32` little-endian) and length 164 (else `InvalidInput`), reads `prev_hash` (offset 60), `prev_root` (92) and `new_root` (124), computes `commitment = sha256(preimage)` and `batchHash = sha256(prev_hash || commitment)`, and requires:
+
+- `prev_hash == lastBatchHash` and `prev_root == lastIntegrityRoot` (else `ChainBroken`). The root is not compared when `lastBatchHash` is a batch committed before the hardening upgrade (it stores no window): the V4 genesis batch follows the last V3 batch with `prev_root = G`, which is not the V3 root (spec 12.2);
+- `new_root` non-zero (else `InvalidInput`); it becomes the batch's `integrityRoot`;
+- a batch hash not committed before (else `BatchExists`): no commit overwrites a batch, finalized or challenged.
+
+Each batch stores its predecessor (`prevBatchHash`) and the challenge window at its commit (`window`); a later `setChallengeConfig` changes only the batches committed after it. A batch committed before the upgrade (`window == 0`) uses the current `challengeWindow`.
+
+`commitBatchWithProof` also requires `publicValues == abi.encode(prev_hash, commitment, prev_root, new_root)` of the preimage (128 bytes, else `InvalidProof`) and a valid proof against `fraudProofVKey`. The batch finalizes at once only when it is next in order (below); otherwise it stays pending and finalizes through `finalizeBatch` or a checkpoint.
+
+**Finality in order.** A batch finalizes (`finalizeBatch` after its window, `finalizeCheckpoint`, or `commitBatchWithProof`) only when it is not rejected (else `BatchIsRejected`), its number is `highestFinalizedBatchNumber + 1`, and, for a batch committed after the upgrade, its predecessor is final or is the zero hash (else `ChainBroken`). A rejected batch therefore never finalizes, and neither does any batch after it, whatever the owner sets as `highestFinalizedBatchNumber`.
+
+**Challenges.** `challengeBatch` (inside the batch's window, bond at least `challengeBond`) records `challengeDeadline = now + challengeResolutionWindow`. The owner sets `challengeResolutionWindow` at or above `MIN_CHALLENGE_RESOLUTION_WINDOW` (1 day), which is also its value while unset. A rejected batch cannot be challenged.
+
+- `resolveChallenge(batchHash, proofBytes, publicValues)` (anyone, blocked while paused) verifies the batch proof, `publicValues = abi.encode(prevBatchHash, commitment, prevRoot, newRoot)`, with `sha256(prevBatchHash || commitment) == batchHash`. The sequencer was correct when `newRoot` is the batch's stored root and `prevRoot` the stored root of `prevBatchHash` (not compared for a predecessor committed before the upgrade): the bond goes to the sequencer. Otherwise the batch is rejected (`BatchRejected`, `FraudDetected`), the bond goes to the challenger and, with `haltOnFraud`, the registry pauses. Either way the challenge is cleared and nothing finalizes: the batch finalizes later through `finalizeBatch` or a checkpoint.
+- `expireChallenge(batchHash)` (anyone, blocked while paused), at or after the deadline without a resolution: the batch is rejected (`ChallengeExpired`, `BatchRejected`), the bond goes to the challenger and the registry pauses. A challenge opened before the upgrade has no stored deadline; it expires at the batch's `timestamp + window + MIN_CHALLENGE_RESOLUTION_WINDOW`. `resolveChallenge` still answers a challenge after its deadline until someone expires it.
+
+**Recovery from a rejected batch** is an owner action through the timelock, not a contract function: `pause()`, `setBatchState(hash of the last good batch, its root, batchCount())`, `unpause()`; the sequencer then anchors a new batch on the last good one. The rejected batch and the batches anchored after it stay on record and never finalize; their numbers keep their `batchHashByNumber` entries, so a checkpoint range that spans them reverts, and the owner also rewrites the checkpoint start (`setCheckpointState`) past them. Every such step waits for the timelock delay.
 
 ## BatchRegistry Checkpoints
 
@@ -58,7 +80,7 @@ It requires:
 - `startIntegrityRoot` equal to the stored start root and `rootsDigest` equal to the digest of the stored roots (else `InvalidProof`);
 - a `batchHashByNumber` entry for every batch in the range, and no already finalized batch above `highestFinalizedBatchNumber` (else `ChainBroken`).
 
-It then finalizes every batch from `highestFinalizedBatchNumber + 1` to the end batch, in order, through the same path as `finalizeBatch` (fee dispatch included). Batches already finalized are skipped. A challenged batch in the range has its challenge cleared and its bond credited to the sequencer (`ChallengeResolved(n, true, bond)`), as `resolveChallenge` does when the sequencer was correct; a batch whose stored root is not the proved root makes the digest differ, so the checkpoint reverts and `resolveChallenge` decides. It is blocked while paused. The loop walks `batchHashByNumber`, which `commitBatch` writes and the upgrade backfills for the batches after the last phase A checkpoint.
+It then finalizes every batch from `highestFinalizedBatchNumber + 1` to the end batch, in order, through the same path as `finalizeBatch` (fee dispatch included). Batches already finalized are skipped. A challenged batch in the range has its challenge cleared and its bond credited to the sequencer (`ChallengeResolved(n, true, bond)`), as `resolveChallenge` does when the sequencer was correct; a batch whose stored root is not the proved root makes the digest differ, so the checkpoint reverts and `resolveChallenge` decides. A rejected batch in the range makes the checkpoint revert (`BatchIsRejected`). It is blocked while paused. The loop walks `batchHashByNumber`, which `commitBatch` writes and the upgrade backfills for the batches after the last phase A checkpoint.
 
 Events a verifier reads for the checkpoint chain (protocol V4 spec 11.2, continuity check):
 

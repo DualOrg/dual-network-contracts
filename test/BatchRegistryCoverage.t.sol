@@ -6,6 +6,7 @@ import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.s
 import {BatchRegistry} from "../src/BatchRegistry.sol";
 import {ISP1Verifier} from "@sp1-contracts/ISP1Verifier.sol";
 import {IFeeDispatcher} from "../src/interfaces/IFeeDispatcher.sol";
+import {Commitments} from "./helpers/Commitments.sol";
 
 contract CovVerifier is ISP1Verifier {
     bool public shouldRevert;
@@ -96,10 +97,11 @@ contract BatchRegistryCoverageTest is Test {
         );
     }
 
-    function _commit(bytes32 prev, bytes32 c, uint256 fee) internal returns (bytes32) {
+    function _commit(uint256 fee) internal returns (bytes32) {
+        bytes memory p = Commitments.next(reg, keccak256("root"));
         vm.prank(sequencer);
-        reg.commitBatch(prev, c, keccak256("root"), "uri", fee);
-        return sha256(abi.encodePacked(prev, c));
+        reg.commitBatch(p, "uri", fee);
+        return Commitments.batchHash(p);
     }
 
     // ── initialize guards ─────────────────────────────────────────────────────
@@ -135,43 +137,53 @@ contract BatchRegistryCoverageTest is Test {
     // ── commit / proof guards ─────────────────────────────────────────────────
 
     function test_Commit_RevertsForNonSequencer() public {
+        bytes memory p = Commitments.next(reg, keccak256("r"));
         vm.expectRevert(BatchRegistry.Unauthorized.selector);
-        reg.commitBatch(bytes32(0), keccak256("c"), keccak256("r"), "uri", 0);
+        reg.commitBatch(p, "uri", 0);
     }
 
     function test_CommitWithProof_Guards() public {
-        bytes memory pv = abi.encode(bytes32(0), keccak256("c"), keccak256("r"));
-        // InvalidInput (zero commitment)
+        bytes memory p = Commitments.next(reg, keccak256("r"));
+        bytes memory pv = Commitments.publicValues(p);
+        // InvalidInput: a preimage of another length, or another version
         vm.prank(sequencer);
         vm.expectRevert(BatchRegistry.InvalidInput.selector);
-        reg.commitBatchWithProof(bytes32(0), bytes32(0), keccak256("r"), "p", pv, "uri", 0);
+        reg.commitBatchWithProof(bytes.concat(p, hex"00"), "p", pv, "uri", 0);
+        bytes memory v3 = bytes.concat(p);
+        v3[0] = 0x01;
+        vm.prank(sequencer);
+        vm.expectRevert(BatchRegistry.InvalidInput.selector);
+        reg.commitBatchWithProof(v3, "p", pv, "uri", 0);
         // EmptyDataURI
         vm.prank(sequencer);
         vm.expectRevert(BatchRegistry.EmptyDataURI.selector);
-        reg.commitBatchWithProof(bytes32(0), keccak256("c"), keccak256("r"), "p", pv, "", 0);
+        reg.commitBatchWithProof(p, "p", pv, "", 0);
         // ChainBroken
+        bytes memory off = Commitments.preimage(1, keccak256("x"), bytes32(0), keccak256("r"));
+        bytes memory offPv = Commitments.publicValues(off);
         vm.prank(sequencer);
         vm.expectRevert(BatchRegistry.ChainBroken.selector);
-        reg.commitBatchWithProof(keccak256("x"), keccak256("c"), keccak256("r"), "p", pv, "uri", 0);
+        reg.commitBatchWithProof(off, "p", offPv, "uri", 0);
         // InvalidProof (public values mismatch)
-        bytes memory badPv = abi.encode(bytes32(0), keccak256("other"), keccak256("r"));
+        bytes memory badPv = abi.encode(bytes32(0), keccak256("other"), bytes32(0), keccak256("r"));
         vm.prank(sequencer);
         vm.expectRevert(BatchRegistry.InvalidProof.selector);
-        reg.commitBatchWithProof(bytes32(0), keccak256("c"), keccak256("r"), "p", badPv, "uri", 0);
+        reg.commitBatchWithProof(p, "p", badPv, "uri", 0);
     }
 
     function test_CommitWithProof_FinalizesAndDispatchesNoFee() public {
-        bytes memory pv = abi.encode(bytes32(0), keccak256("c"), keccak256("r"));
+        bytes memory p = Commitments.next(reg, keccak256("r"));
+        bytes memory pv = Commitments.publicValues(p);
         vm.prank(sequencer);
-        reg.commitBatchWithProof(bytes32(0), keccak256("c"), keccak256("r"), "p", pv, "uri", 0);
-        bytes32 bh = sha256(abi.encodePacked(bytes32(0), keccak256("c")));
+        reg.commitBatchWithProof(p, "p", pv, "uri", 0);
+        bytes32 bh = Commitments.batchHash(p);
         assertTrue(reg.getBatchInfo(bh).isFinalized);
         assertTrue(reg.getBatchInfo(bh).feeDispatched); // fee == 0 path
     }
 
     function test_Finalize_NoDispatcherParksFee() public {
         // No fee dispatcher set → finalized fee batch parks pendingFeeDispatch.
-        bytes32 bh = _commit(bytes32(0), keccak256("c"), 5 ether);
+        bytes32 bh = _commit(5 ether);
         vm.warp(block.timestamp + WINDOW + 1);
         reg.finalizeBatch(bh);
         assertEq(reg.pendingFeeDispatch(bh), 5 ether);
@@ -180,7 +192,7 @@ contract BatchRegistryCoverageTest is Test {
     // ── challenge / resolve / finalize guards ─────────────────────────────────
 
     function test_Challenge_Guards() public {
-        bytes32 bh = _commit(bytes32(0), keccak256("c"), 0);
+        bytes32 bh = _commit(0);
         // Unknown batch
         vm.deal(challenger, BOND);
         vm.prank(challenger);
@@ -200,14 +212,14 @@ contract BatchRegistryCoverageTest is Test {
     }
 
     function test_Resolve_RevertsWhenNotChallenged() public {
-        bytes32 bh = _commit(bytes32(0), keccak256("c"), 0);
-        bytes memory pv = abi.encode(bytes32(0), keccak256("c"), keccak256("root"));
+        bytes32 bh = _commit(0);
+        bytes memory pv = abi.encode(bytes32(0), keccak256("c"), bytes32(0), keccak256("root"));
         vm.expectRevert(BatchRegistry.BatchNotChallenged.selector);
         reg.resolveChallenge(bh, "p", pv);
     }
 
     function test_Finalize_Guards() public {
-        bytes32 bh = _commit(bytes32(0), keccak256("c"), 0);
+        bytes32 bh = _commit(0);
         // Too early
         vm.expectRevert(BatchRegistry.ChallengePeriodActive.selector);
         reg.finalizeBatch(bh);
@@ -234,7 +246,7 @@ contract BatchRegistryCoverageTest is Test {
     // ── checkpoint guards ─────────────────────────────────────────────────────
 
     function test_RecordCheckpoint_Reverts() public {
-        bytes32 bh = _commit(bytes32(0), keccak256("c"), 0);
+        bytes32 bh = _commit(0);
         skip(WINDOW + 1);
         reg.finalizeBatch(bh);
 
@@ -292,7 +304,7 @@ contract BatchRegistryCoverageTest is Test {
 
     function test_RetryDispatch_AllPaths() public {
         CovDispatcher disp = new CovDispatcher();
-        bytes32 bh = _commit(bytes32(0), keccak256("c"), 5 ether);
+        bytes32 bh = _commit(5 ether);
         vm.warp(block.timestamp + WINDOW + 1);
         reg.finalizeBatch(bh); // no dispatcher → parks 5 ether
         assertEq(reg.pendingFeeDispatch(bh), 5 ether);
@@ -321,17 +333,17 @@ contract BatchRegistryCoverageTest is Test {
 
     function test_Resolve_InvalidInputAndProof() public {
         // Unknown batch.
-        bytes memory pv = abi.encode(bytes32(0), keccak256("c"), keccak256("root"));
+        bytes memory pv = abi.encode(bytes32(0), keccak256("c"), bytes32(0), keccak256("root"));
         vm.expectRevert(BatchRegistry.InvalidInput.selector);
         reg.resolveChallenge(keccak256("nope"), "p", pv);
 
         // Challenge a real batch, then resolve with a hash-mismatched proof.
-        bytes32 bh = _commit(bytes32(0), keccak256("c"), 0);
+        bytes32 bh = _commit(0);
         vm.deal(challenger, BOND);
         vm.prank(challenger);
         reg.challengeBatch{value: BOND}(bh);
 
-        bytes memory badPv = abi.encode(keccak256("x"), keccak256("y"), keccak256("root"));
+        bytes memory badPv = abi.encode(keccak256("x"), keccak256("y"), bytes32(0), keccak256("root"));
         vm.expectRevert(BatchRegistry.InvalidProof.selector);
         reg.resolveChallenge(bh, "p", badPv);
     }
@@ -342,12 +354,15 @@ contract BatchRegistryCoverageTest is Test {
         CovRejectingChallenger atk = new CovRejectingChallenger();
         atk.setReg(reg);
 
-        bytes32 bh = _commit(bytes32(0), keccak256("c"), 0);
+        bytes memory p = Commitments.next(reg, keccak256("root"));
+        vm.prank(sequencer);
+        reg.commitBatch(p, "uri", 0);
+        bytes32 bh = Commitments.batchHash(p);
         vm.deal(address(atk), BOND);
         atk.challenge(bh, BOND);
 
         // Fraud resolution credits the rejecting challenger.
-        bytes memory pv = abi.encode(bytes32(0), keccak256("c"), keccak256("fraud"));
+        bytes memory pv = abi.encode(bytes32(0), Commitments.commitment(p), bytes32(0), keccak256("fraud"));
         reg.resolveChallenge(bh, "p", pv);
         assertEq(reg.pendingWithdrawals(address(atk)), BOND);
 
@@ -363,7 +378,7 @@ contract BatchRegistryCoverageTest is Test {
     }
 
     function test_SetBatchState_And_CheckpointState() public {
-        bytes32 bh = _commit(bytes32(0), keccak256("c"), 0);
+        bytes32 bh = _commit(0);
         vm.startPrank(owner);
         reg.pause();
         // setBatchState with a known batch + matching integrity root.

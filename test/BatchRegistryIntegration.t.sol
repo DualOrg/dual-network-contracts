@@ -7,6 +7,7 @@ import {BatchRegistry} from "../src/BatchRegistry.sol";
 import {FeeDispatcher} from "../src/FeeDispatcher.sol";
 import {Vault} from "../src/Vault.sol";
 import {ISP1Verifier} from "@sp1-contracts/ISP1Verifier.sol";
+import {Commitments} from "./helpers/Commitments.sol";
 
 contract MockVerifier is ISP1Verifier {
     function verifyProof(bytes32, bytes calldata, bytes calldata) external pure override {}
@@ -99,14 +100,20 @@ contract BatchRegistryIntegrationTest is Test {
         vm.stopPrank();
     }
 
-    function _commitFinalizedBatch(bytes32 prev, bytes32 commitment, bytes32 root, uint256 fee)
-        internal
-        returns (bytes32)
-    {
-        bytes memory pv = abi.encode(prev, commitment, root);
+    function _commitFinalizedBatch(bytes32 root, uint256 fee) internal returns (bytes32) {
+        bytes memory p = Commitments.next(reg, root);
+        bytes memory pv = Commitments.publicValues(p);
         vm.prank(sequencer);
-        reg.commitBatchWithProof(prev, commitment, root, "proof", pv, "uri", fee);
-        return sha256(abi.encodePacked(prev, commitment));
+        reg.commitBatchWithProof(p, "proof", pv, "uri", fee);
+        return Commitments.batchHash(p);
+    }
+
+    /// @dev Commits the next batch optimistically; returns its hash and commitment.
+    function _commit(bytes32 root) internal returns (bytes32, bytes32) {
+        bytes memory p = Commitments.next(reg, root);
+        vm.prank(sequencer);
+        reg.commitBatch(p, "uri", 0);
+        return (Commitments.batchHash(p), Commitments.commitment(p));
     }
 
     // ── integration: finalized-batch fee flows BatchRegistry → Dispatcher → Vault
@@ -121,7 +128,7 @@ contract BatchRegistryIntegrationTest is Test {
         vault.depositDual{value: 5 ether}(keccak256("org"));
 
         // A proven batch finalizes immediately and dispatches its fee.
-        bytes32 bh = _commitFinalizedBatch(bytes32(0), keccak256("c1"), keccak256("r1"), 2 ether);
+        bytes32 bh = _commitFinalizedBatch(keccak256("r1"), 2 ether);
 
         BatchRegistry.BatchInfo memory b = reg.getBatchInfo(bh);
         assertTrue(b.isFinalized, "not finalized");
@@ -135,9 +142,7 @@ contract BatchRegistryIntegrationTest is Test {
 
     function test_Adversarial_FraudResolutionPaysChallengerAndPauses() public {
         // Commit an unproven batch so it can be challenged.
-        vm.prank(sequencer);
-        reg.commitBatch(bytes32(0), keccak256("c"), keccak256("honestRoot"), "uri", 0);
-        bytes32 bh = sha256(abi.encodePacked(bytes32(0), keccak256("c")));
+        (bytes32 bh, bytes32 c) = _commit(keccak256("honestRoot"));
 
         address challenger = makeAddr("chal");
         vm.deal(challenger, BOND);
@@ -146,7 +151,7 @@ contract BatchRegistryIntegrationTest is Test {
         assertEq(reg.totalActiveBonds(), BOND);
 
         // Resolve with a fraud proof (proved root != committed root).
-        bytes memory pv = abi.encode(bytes32(0), keccak256("c"), keccak256("fraudRoot"));
+        bytes memory pv = abi.encode(bytes32(0), c, bytes32(0), keccak256("fraudRoot"));
         reg.resolveChallenge(bh, "proof", pv);
 
         // Challenger is made whole; contract halts (haltOnFraud default true).
@@ -167,15 +172,13 @@ contract BatchRegistryIntegrationTest is Test {
         ReentrantChallenger attacker = new ReentrantChallenger();
         attacker.setReg(reg);
 
-        vm.prank(sequencer);
-        reg.commitBatch(bytes32(0), keccak256("c"), keccak256("root"), "uri", 0);
-        bytes32 bh = sha256(abi.encodePacked(bytes32(0), keccak256("c")));
+        (bytes32 bh, bytes32 c) = _commit(keccak256("root"));
 
         vm.deal(address(attacker), BOND);
         attacker.challenge(bh, BOND);
 
         // Fraud resolution credits the attacker's pending balance.
-        bytes memory pv = abi.encode(bytes32(0), keccak256("c"), keccak256("fraud"));
+        bytes memory pv = abi.encode(bytes32(0), c, bytes32(0), keccak256("fraud"));
         reg.resolveChallenge(bh, "proof", pv);
 
         attacker.claim();
@@ -187,9 +190,7 @@ contract BatchRegistryIntegrationTest is Test {
     }
 
     function test_Adversarial_EmergencyWithdrawCannotTouchBonds() public {
-        vm.prank(sequencer);
-        reg.commitBatch(bytes32(0), keccak256("c"), keccak256("root"), "uri", 0);
-        bytes32 bh = sha256(abi.encodePacked(bytes32(0), keccak256("c")));
+        (bytes32 bh,) = _commit(keccak256("root"));
 
         address challenger = makeAddr("chal");
         vm.deal(challenger, BOND);

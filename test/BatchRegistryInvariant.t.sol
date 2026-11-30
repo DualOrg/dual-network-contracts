@@ -6,6 +6,7 @@ import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.s
 import {BatchRegistry} from "../src/BatchRegistry.sol";
 import {ISP1Verifier} from "@sp1-contracts/ISP1Verifier.sol";
 import {IFeeDispatcher} from "../src/interfaces/IFeeDispatcher.sol";
+import {Commitments} from "./helpers/Commitments.sol";
 
 contract MockVerifier is ISP1Verifier {
     function verifyProof(bytes32, bytes calldata, bytes calldata) external pure override {}
@@ -28,10 +29,10 @@ contract BatchRegistryHandler is Test {
     struct Meta {
         bytes32 prev;
         bytes32 commitment;
+        bytes32 prevRoot;
         bytes32 root;
     }
 
-    bytes32 public lastHash;
     bytes32[] public hashes;
     mapping(bytes32 => Meta) public metas;
     uint256 internal nonce;
@@ -56,16 +57,15 @@ contract BatchRegistryHandler is Test {
 
     // Handler is the sequencer.
     function commit(uint256 feeSeed) public {
-        bytes32 prev = lastHash;
-        bytes32 commitment = keccak256(abi.encode("c", nonce));
-        bytes32 root = keccak256(abi.encode("r", nonce));
+        bytes memory p = Commitments.next(reg, keccak256(abi.encode("r", nonce)));
         nonce++;
         uint256 fee = bound(feeSeed, 0, 10 ether);
-        try reg.commitBatch(prev, commitment, root, "uri", fee) {
-            bytes32 bh = sha256(abi.encodePacked(prev, commitment));
-            lastHash = bh;
+        try reg.commitBatch(p, "uri", fee) {
+            bytes32 bh = Commitments.batchHash(p);
             hashes.push(bh);
-            metas[bh] = Meta(prev, commitment, root);
+            metas[bh] = Meta(
+                Commitments.prevHash(p), Commitments.commitment(p), Commitments.prevRoot(p), Commitments.newRoot(p)
+            );
         } catch {}
     }
 
@@ -84,8 +84,17 @@ contract BatchRegistryHandler is Test {
         bytes32 bh = hashes[bound(hashSeed, 0, hashes.length - 1)];
         Meta memory m = metas[bh];
         bytes32 provedRoot = fraud ? keccak256("wrong") : m.root;
-        bytes memory pv = abi.encode(m.prev, m.commitment, provedRoot);
+        bytes memory pv = abi.encode(m.prev, m.commitment, m.prevRoot, provedRoot);
         try reg.resolveChallenge(bh, "proof", pv) {} catch {}
+    }
+
+    /// @dev Expires a challenge, then unpauses (the handler is the owner) so the run goes on.
+    function expire(uint256 hashSeed) public {
+        if (hashes.length == 0) return;
+        bytes32 bh = hashes[bound(hashSeed, 0, hashes.length - 1)];
+        try reg.expireChallenge(bh) {
+            reg.unpause();
+        } catch {}
     }
 
     function finalize(uint256 hashSeed) public {
@@ -210,6 +219,18 @@ contract BatchRegistryInvariantTest is Test {
     ///         backed by the contract balance.
     function invariant_solvency() public view {
         assertGe(address(reg).balance, reg.totalActiveBonds() + reg.totalPendingWithdrawals(), "under-collateralized");
+    }
+
+    /// @notice Finality is in order: a finalized batch is never rejected and its predecessor is
+    ///         final, so nothing after a rejected batch finalizes.
+    function invariant_finalityInOrder() public view {
+        uint256 n = handler.hashCount();
+        for (uint256 i = 0; i < n; i++) {
+            BatchRegistry.BatchInfo memory b = reg.getBatchInfo(handler.hashAt(i));
+            if (!b.isFinalized) continue;
+            assertFalse(b.isRejected, "rejected batch finalized");
+            if (i > 0) assertTrue(reg.isBatchFinalized(handler.hashAt(i - 1)), "predecessor not final");
+        }
     }
 
     /// @notice A checkpoint never ends past the finalized tip.

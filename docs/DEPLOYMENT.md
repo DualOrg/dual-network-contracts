@@ -87,7 +87,7 @@ cast storage "$BATCH_REGISTRY_PROXY_ADDRESS" 0xf0c57e16840df040f15088dc2f81fe391
 
 The protocol V4 cutover (smarttoken `services/proofs/docs/operations.md`, "Cutover to protocol V4", steps 5 and 9; protocol V4 spec 12.1) upgrades in two parts. The V4 sequencer does not start, and so does not anchor the genesis batch `N`, while `maxCheckpointBatches()` is below its `checkpoints.max_batches`; `setCheckpointState(hash(N), batchNumber(N))` needs `N` anchored; and `reinitializeCheckpoints` must follow it.
 
-1. Cutover step 5, after the V3 drain (`highestFinalizedBatchNumber() == batchCount()`), owner: deploy the implementation (`src/BatchRegistry.sol:BatchRegistry`), compare its storage layout with `forge inspect BatchRegistry storageLayout`, then `upgradeToAndCall(implementation, "")` with no init data (no initializer runs), `setMaxCheckpointBatches(m)`, `setChallengeConfig(window, bond)` and `setVKeys(fraudKey, checkpointKey)`.
+1. Cutover step 5, after the V3 drain (`highestFinalizedBatchNumber() == batchCount()`), owner: deploy the implementation (`src/BatchRegistry.sol:BatchRegistry`), compare its storage layout with `forge inspect BatchRegistry storageLayout`, then `upgradeToAndCall(implementation, "")` with no init data (no initializer runs), `setMaxCheckpointBatches(m)`, `setChallengeConfig(window, bond)`, `setChallengeResolutionWindow(w)` and `setVKeys(fraudKey, checkpointKey)`. From here `commitBatch` takes only a version 4 commitment preimage, so no V3 batch can be anchored: the drain must be complete. The genesis batch `N` is the first commit after the upgrade; its predecessor is a pre-upgrade batch, so its `prev_root = G` is not compared with the V3 root ([CONTRACTS.md](CONTRACTS.md#batchregistry-batches-and-challenges)).
 2. Cutover step 9, once `N` is anchored, owner, in one pause window: `pause()`, `setCheckpointState(hash(N), batchNumber(N))`, `reinitializeCheckpoints(batchHashes, minChallengeBond, m)`, `unpause()`. `batchHashes` holds the batches anchored after `N`, normally none (`[]`); `minChallengeBond` must not be above `bond`.
 
 Between the two parts the registry is safe: `commitBatch` writes `batchHashByNumber` for every new batch, the drain left no batch to finalize before `N`, `recordCheckpoint` reverts, and a `finalizeCheckpoint` from the phase A start reverts (`ChainBroken`: the batches anchored before the upgrade have no `batchHashByNumber` entry). `minChallengeBond` is `0` until part 2, so `setChallengeConfig` checks no floor there. `test_SplitUpgrade_CutoverOrder` (`test/BatchRegistryCheckpoint.t.sol`) runs this path.
@@ -122,6 +122,19 @@ Between the two parts the registry is safe: `commitBatch` writes `batchHashByNum
 7. Lower the bond to its new value with `setChallengeConfig(window, bond)` (bond at or above the floor). Register the finalizing checkpoint program key with `setVKeys` before the first `finalizeCheckpoint`.
 8. `unpause()`.
 
+### BatchRegistry owner: timelock and Safe
+
+The production owner of the BatchRegistry is an OpenZeppelin `TimelockController` with a minimum delay of 48 hours. The Safe multisig is its only proposer, canceller and executor; it has no admin, so its roles change only through its own delayed operations. Every owner call (upgrade, `setBatchState`, `setCheckpointState`, `setVKeys`, `setSequencer`, `setChallengeConfig`, `setChallengeResolutionWindow`, `unpause`, `emergencyWithdraw`, ...) is scheduled by the Safe and executed after the delay, so anyone can see it coming. Pausing stays instant: the Safe is the registry's `pauser`, which may call `pause()` and nothing else. `unpause()` goes through the timelock.
+
+`script/TransferBatchRegistryToTimelock.s.sol` (simulate only; the owner sends the transactions) deploys the timelock (`TIMELOCK_DELAY`, default 48 hours; `SAFE_ADDRESS`), sets the Safe as pauser and starts the `Ownable2Step` transfer to the timelock:
+
+```shell
+BATCH_REGISTRY_PROXY_ADDRESS=0x... SAFE_ADDRESS=0x... DEPLOYER_ADDRESS=<owner> \
+  forge script script/TransferBatchRegistryToTimelock.s.sol --rpc-url "$RPC_URL"
+```
+
+The transfer completes when the Safe schedules `acceptOwnership()` on the registry through the timelock (`schedule(registry, 0, 0x79ba5097, 0, salt, delay)`) and executes it after the delay. Until then the old owner stays the owner. Run the cutover upgrade steps before the transfer, or plan each of them 48 hours ahead. Recovery from a rejected batch ([CONTRACTS.md](CONTRACTS.md#batchregistry-batches-and-challenges)) is such an owner action. `test/BatchRegistryTimelock.t.sol` runs the script and checks that an owner call works only through the timelock and only after the delay.
+
 For a multisig-controlled Ledger, deploy a new implementation with `make deploy-ledger-impl`, review its address and bytecode, then execute `upgradeToAndCall(newImplementation, "")` from the multisig.
 
 ## Operational Utilities
@@ -152,5 +165,5 @@ For a complete deployment, verify:
 5. `Staking.feeDispatcher()` equals the FeeDispatcher proxy.
 6. FeeDispatcher recipients and total basis points match the approved allocation.
 7. Ledger treasury, dispatcher split, and `SENDER_ROLE` assignments are correct.
-8. BatchRegistry verifier, vkeys, sequencer, challenge window, challenge bond, `minChallengeBond`, and `maxCheckpointBatches` are correct.
+8. BatchRegistry verifier, vkeys, sequencer, challenge window, challenge bond, `minChallengeBond`, `maxCheckpointBatches`, `challengeResolutionWindow` and `pauser` are correct, and its owner is the timelock (`owner()`, the timelock's `getMinDelay()` and the Safe's proposer and executor roles).
 9. BridgedNFTs sequencer and base URI are correct.

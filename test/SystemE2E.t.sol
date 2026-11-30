@@ -11,6 +11,7 @@ import {Staking} from "../src/StakingFinal.sol";
 import {BridgedNFTs} from "../src/BridgedNFTs.sol";
 import {ILedger} from "../src/interfaces/ILedger.sol";
 import {ISP1Verifier} from "@sp1-contracts/ISP1Verifier.sol";
+import {Commitments} from "./helpers/Commitments.sol";
 
 contract E2EVerifier is ISP1Verifier {
     function verifyProof(bytes32, bytes calldata, bytes calldata) external pure override {}
@@ -142,21 +143,21 @@ contract SystemE2ETest is Test {
         vault.depositDual{value: amount}(keccak256("org"));
     }
 
-    function _commitBatchWithFee(bytes32 prev, bytes32 commitment, uint256 fee) internal returns (bytes32) {
-        bytes32 root = keccak256(abi.encode("root", commitment));
-        bytes memory pv = abi.encode(prev, commitment, root);
+    function _commitBatchWithFee(bytes32 root, uint256 fee) internal returns (bytes32) {
+        bytes memory p = Commitments.next(registry, root);
+        bytes memory pv = Commitments.publicValues(p);
         vm.prank(sequencer);
-        registry.commitBatchWithProof(prev, commitment, root, "proof", pv, "uri", fee);
-        return sha256(abi.encodePacked(prev, commitment));
+        registry.commitBatchWithProof(p, "proof", pv, "uri", fee);
+        return Commitments.batchHash(p);
     }
 
     /// @dev Commits `k` optimistic batches with `fee` each and returns the hash of the last one.
     function _commitOptimistic(uint256 k, uint256 fee) internal returns (bytes32 prev) {
         for (uint256 i = 1; i <= k; i++) {
-            bytes32 commitment = keccak256(abi.encode("ob", i));
+            bytes memory p = Commitments.next(registry, keccak256(abi.encode("root", i)));
             vm.prank(sequencer);
-            registry.commitBatch(prev, commitment, keccak256(abi.encode("root", i)), "uri", fee);
-            prev = sha256(abi.encodePacked(prev, commitment));
+            registry.commitBatch(p, "uri", fee);
+            prev = Commitments.batchHash(p);
         }
     }
 
@@ -197,7 +198,7 @@ contract SystemE2ETest is Test {
 
         // Sequencer commits a proven batch carrying a 10-ether fee; it finalizes
         // immediately and the fee is pulled from the Vault and distributed.
-        _commitBatchWithFee(bytes32(0), keccak256("b1"), 10 ether);
+        _commitBatchWithFee(keccak256("b1"), 10 ether);
 
         // 50% to Staking, 30% to treasury, 20% retained in the dispatcher.
         assertEq(address(fdTreasury).balance, 3 ether);
@@ -282,7 +283,7 @@ contract SystemE2ETest is Test {
         _vaultDeposit(50 ether);
 
         // Batch fee path.
-        _commitBatchWithFee(bytes32(0), keccak256("bb1"), 10 ether); // 5 -> staking
+        _commitBatchWithFee(keccak256("bb1"), 10 ether); // 5 -> staking
 
         // Ledger fee path.
         vm.deal(owner, 10 ether);
