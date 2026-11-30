@@ -12,7 +12,7 @@ import {BatchRegistry} from "../src/BatchRegistry.sol";
 ///   BATCH_REGISTRY_PROXY_ADDRESS – address of the deployed BatchRegistry proxy
 ///   MIN_CHALLENGE_BOND           – challenge bond floor in wei
 ///   MAX_CHECKPOINT_BATCHES       – longest range one checkpoint may cover
-///   DOMAIN_NAME                  – EIP-712 domain name: "SmartToken Network" or "SmartToken Sandbox"
+///   DOMAIN_NAME                  – EIP-712 domain name: "DUAL Network" or "DUAL Sandbox"
 ///
 /// Optional env vars:
 ///   PENDING_BATCH_HASHES         – comma-separated hashes of every batch after the last checkpoint,

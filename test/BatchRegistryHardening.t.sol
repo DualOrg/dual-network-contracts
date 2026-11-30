@@ -640,17 +640,17 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
     }
 
     /// @dev The expected value is off-chain EIP-712 (cast): keccak256 of abi.encode(the
-    ///      EIP712Domain type hash, keccak256("SmartToken Network"), keccak256("1"), 6300, proxy).
+    ///      EIP712Domain type hash, keccak256("DUAL Network"), keccak256("1"), 6300, proxy).
     function test_DomainSeparator_MatchesOffChainEip712() public view {
         assertEq(address(reg), 0x5991A2dF15A8F6A256D3Ec51E99254Cd3fb576A9);
-        assertEq(reg.domainSeparator(), 0xf0562c286a5e371d8296355f27abb059918c84409e53097536cb74b2d8d905b1);
+        assertEq(reg.domainSeparator(), 0x21bd20253e97937df2006de714dd8203c3652dff53930cd2cfc95550052f497b);
         assertEq(reg.domainSeparator(), _eip712(NAME, address(reg)));
         assertEq(reg.DOMAIN_CHAIN_ID(), 6300);
     }
 
     function test_DomainSeparator_SandboxNameAndOwnAddress() public {
-        BatchRegistry sandbox = _registry("SmartToken Sandbox");
-        assertEq(sandbox.domainSeparator(), _eip712("SmartToken Sandbox", address(sandbox)));
+        BatchRegistry sandbox = _registry("DUAL Sandbox");
+        assertEq(sandbox.domainSeparator(), _eip712("DUAL Sandbox", address(sandbox)));
         assertTrue(sandbox.domainSeparator() != reg.domainSeparator());
         // The same name on another proxy is another domain too.
         BatchRegistry other = _registry(NAME);
@@ -664,6 +664,11 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         vm.startPrank(owner);
         vm.expectRevert(BatchRegistry.InvalidInput.selector);
         fresh.reinitializeCheckpoints(new bytes32[](0), MIN_BOND, MAX_BATCHES, "SmartToken");
+        // The earlier product names are not the domain any more.
+        vm.expectRevert(BatchRegistry.InvalidInput.selector);
+        fresh.reinitializeCheckpoints(new bytes32[](0), MIN_BOND, MAX_BATCHES, "SmartToken Network");
+        vm.expectRevert(BatchRegistry.InvalidInput.selector);
+        fresh.reinitializeCheckpoints(new bytes32[](0), MIN_BOND, MAX_BATCHES, "SmartToken Sandbox");
         vm.expectRevert(BatchRegistry.InvalidInput.selector);
         fresh.reinitializeCheckpoints(new bytes32[](0), MIN_BOND, MAX_BATCHES, "");
         vm.stopPrank();
@@ -673,7 +678,7 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
     /// @dev A proof made for another registry (its domain separator) is refused on every proof
     ///      path; for resolveChallenge it is not fraud and leaves the challenge open.
     function test_ProofOfAnotherRegistryIsRefused() public {
-        bytes32 foreign = _registry("SmartToken Sandbox").domainSeparator();
+        bytes32 foreign = _registry("DUAL Sandbox").domainSeparator();
 
         bytes memory p = Commitments.next(reg, _root(1));
         bytes memory pv = abi.encode(bytes32(0), Commitments.commitment(p), bytes32(0), _root(1), foreign);

@@ -119,7 +119,7 @@ contract SystemE2ETest is Test {
         dispatcher.addRecipient(payable(address(staking)), 5000); // 50% to stakers
         dispatcher.addRecipient(payable(address(fdTreasury)), 3000); // 30% to treasury (20% retained)
         registry.setFeeDispatcher(address(dispatcher));
-        registry.reinitializeCheckpoints(new bytes32[](0), 1 ether, 500, "SmartToken Network");
+        registry.reinitializeCheckpoints(new bytes32[](0), 1 ether, 500, "DUAL Network");
         vm.stopPrank();
     }
 

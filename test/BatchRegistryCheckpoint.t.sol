@@ -79,7 +79,7 @@ abstract contract CheckpointFixture is Test {
 
     bytes32[] internal hashes; // hashes[n] = hash of batch n; hashes[0] = bytes32(0)
     bytes32 internal domain; // domainSeparator() of the registry under test
-    string internal constant NAME = "SmartToken Network";
+    string internal constant NAME = "DUAL Network";
 
     function setUp() public {
         vm.warp(1_000_000);

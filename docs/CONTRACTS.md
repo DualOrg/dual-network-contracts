@@ -72,7 +72,7 @@ The protocol's EIP-712 domain (protocol V4 spec, section 5) names this registry 
 ```text
 domainSeparator = keccak256(abi.encode(
     keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
-    keccak256(bytes(name)),   // "SmartToken Network" (production) or "SmartToken Sandbox"
+    keccak256(bytes(name)),   // "DUAL Network" (production) or "DUAL Sandbox"
     keccak256("1"),
     6300,                     // DOMAIN_CHAIN_ID: the Dual Network chain of the accounts, not block.chainid
     address(proxy)))
