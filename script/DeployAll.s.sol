@@ -11,16 +11,6 @@ import {Vault} from "../src/Vault.sol";
 import {Staking} from "../src/StakingFinal.sol";
 import {FeeDispatcher} from "../src/FeeDispatcher.sol";
 
-/// @title DeployAll
-/// @notice Deploys and configures the entire DUAL Network contract suite.
-/// @dev Deployment order:
-///      1. Vault (holds deposited DUAL and float)
-///      2. FeeDispatcher (pulls from Vault, distributes to recipients)
-///      3. Staking (receives fees via FeeDispatcher)
-///      4. BatchRegistry (dispatches batch fees to FeeDispatcher)
-///      5. Ledger (dispatches action fees to FeeDispatcher)
-///      6. BridgedNFTs
-///      7. Configure relationships and permissions
 contract DeployAll is Script {
     struct DeployedContracts {
         address vault;
@@ -32,7 +22,6 @@ contract DeployAll is Script {
     }
 
     function run() external returns (DeployedContracts memory deployed) {
-        // Read environment variables
         address deployer = vm.envOr("DEPLOYER_ADDRESS", msg.sender);
         address owner = vm.envOr("OWNER_ADDRESS", deployer);
         address sequencer = vm.envOr("SEQUENCER_ADDRESS", owner);
@@ -46,7 +35,6 @@ contract DeployAll is Script {
         uint256 rewardsDuration = vm.envOr("REWARDS_DURATION", uint256(7 days));
         string memory nftBaseUri = vm.envString("NFT_BASE_URI");
 
-        // Fee distribution shares (basis points, 10000 = 100%).
         uint256 stakingBps = vm.envUint("STAKING_BPS");
         uint256 treasuryBps = vm.envUint("TREASURY_BPS");
         address treasury = vm.envOr("TREASURY_ADDRESS", owner);
@@ -70,9 +58,6 @@ contract DeployAll is Script {
 
         vm.startBroadcast(deployer);
 
-        // ═══════════════════════════════════════════════════════════════════
-        // 1. Deploy Vault
-        // ═══════════════════════════════════════════════════════════════════
         console2.log("\n=== Deploying Vault ===");
         Vault vaultImpl = new Vault();
         bytes memory vaultInitData = abi.encodeCall(Vault.initialize, (owner));
@@ -80,27 +65,14 @@ contract DeployAll is Script {
         deployed.vault = address(vaultProxy);
         console2.log("Vault:", deployed.vault);
 
-        // ═══════════════════════════════════════════════════════════════════
-        // 2. Deploy FeeDispatcher
-        // ═══════════════════════════════════════════════════════════════════
         console2.log("\n=== Deploying FeeDispatcher ===");
         FeeDispatcher feeDispatcherImpl = new FeeDispatcher();
-        bytes memory feeDispatcherInitData = abi.encodeCall(
-            FeeDispatcher.initialize,
-            (
-                owner,
-                deployed.vault,
-                address(0), // batchRegistry - set after deployment
-                address(0) // ledger - set after deployment
-            )
-        );
+        bytes memory feeDispatcherInitData =
+            abi.encodeCall(FeeDispatcher.initialize, (owner, deployed.vault, address(0), address(0)));
         ERC1967Proxy feeDispatcherProxy = new ERC1967Proxy(address(feeDispatcherImpl), feeDispatcherInitData);
         deployed.feeDispatcher = address(feeDispatcherProxy);
         console2.log("FeeDispatcher:", deployed.feeDispatcher);
 
-        // ═══════════════════════════════════════════════════════════════════
-        // 3. Deploy Staking
-        // ═══════════════════════════════════════════════════════════════════
         console2.log("\n=== Deploying Staking ===");
         Staking stakingImpl = new Staking();
         bytes memory stakingInitData =
@@ -109,9 +81,6 @@ contract DeployAll is Script {
         deployed.staking = address(stakingProxy);
         console2.log("Staking:", deployed.staking);
 
-        // ═══════════════════════════════════════════════════════════════════
-        // 4. Deploy BatchRegistry
-        // ═══════════════════════════════════════════════════════════════════
         console2.log("\n=== Deploying BatchRegistry ===");
         BatchRegistry batchRegistryImpl = new BatchRegistry();
         bytes memory batchRegistryInitData = abi.encodeCall(
@@ -122,9 +91,6 @@ contract DeployAll is Script {
         deployed.batchRegistry = address(batchRegistryProxy);
         console2.log("BatchRegistry:", deployed.batchRegistry);
 
-        // ═══════════════════════════════════════════════════════════════════
-        // 5. Deploy Ledger
-        // ═══════════════════════════════════════════════════════════════════
         console2.log("\n=== Deploying Ledger ===");
         Ledger ledgerImpl = new Ledger();
         bytes memory ledgerInitData =
@@ -133,9 +99,6 @@ contract DeployAll is Script {
         deployed.ledger = address(ledgerProxy);
         console2.log("Ledger:", deployed.ledger);
 
-        // ═══════════════════════════════════════════════════════════════════
-        // 6. Deploy BridgedNFTs
-        // ═══════════════════════════════════════════════════════════════════
         console2.log("\n=== Deploying BridgedNFTs ===");
         BridgedNFTs nftImpl = new BridgedNFTs();
         bytes memory nftInitData =
@@ -144,21 +107,15 @@ contract DeployAll is Script {
         deployed.bridgedNFTs = address(nftProxy);
         console2.log("BridgedNFTs:", deployed.bridgedNFTs);
 
-        // ═══════════════════════════════════════════════════════════════════
-        // 7. Configure Relationships & Permissions
-        // ═══════════════════════════════════════════════════════════════════
         console2.log("\n=== Configuring Relationships ===");
 
-        // 7a. Authorize FeeDispatcher on Vault
         console2.log("Setting FeeDispatcher on Vault...");
         Vault(payable(deployed.vault)).setFeeDispatcher(deployed.feeDispatcher);
 
-        // 7b. Set BatchRegistry and Ledger in FeeDispatcher
         console2.log("Setting BatchRegistry and Ledger in FeeDispatcher...");
         FeeDispatcher(payable(deployed.feeDispatcher)).setBatchRegistry(deployed.batchRegistry);
         FeeDispatcher(payable(deployed.feeDispatcher)).setLedger(deployed.ledger);
 
-        // 7c. Set FeeDispatcher in BatchRegistry
         console2.log("Setting FeeDispatcher in BatchRegistry...");
         BatchRegistry(payable(deployed.batchRegistry)).setFeeDispatcher(deployed.feeDispatcher);
         BatchRegistry(payable(deployed.batchRegistry))
@@ -168,10 +125,8 @@ contract DeployAll is Script {
                 vm.envOr("MAX_CHECKPOINT_BATCHES", uint256(100))
             );
 
-        // 7d. Configure fee recipients in FeeDispatcher
         console2.log("Adding fee recipients...");
 
-        // Add Staking contract
         FeeDispatcher(payable(deployed.feeDispatcher)).addRecipient(payable(deployed.staking), stakingBps);
         console2.log("  - Staking BPS:", stakingBps);
         console2.log("    Address:", deployed.staking);
@@ -184,9 +139,6 @@ contract DeployAll is Script {
 
         vm.stopBroadcast();
 
-        // ═══════════════════════════════════════════════════════════════════
-        // Final Summary
-        // ═══════════════════════════════════════════════════════════════════
         console2.log("\n=== Deployment Complete ===");
         console2.log("Vault:", deployed.vault);
         console2.log("Staking:", deployed.staking);

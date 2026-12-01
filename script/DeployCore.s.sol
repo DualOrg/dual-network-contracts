@@ -9,8 +9,6 @@ import {FeeDispatcher} from "../src/FeeDispatcher.sol";
 import {Staking} from "../src/StakingFinal.sol";
 import {Ledger} from "../src/Ledger.sol";
 
-/// @title DeployCore
-/// @notice Deploys and configures Vault, FeeDispatcher, Staking, and Ledger.
 contract DeployCore is Script {
     struct DeployedCore {
         address vault;
@@ -44,30 +42,19 @@ contract DeployCore is Script {
 
         vm.startBroadcast(deployer);
 
-        // 1) Vault
         Vault vaultImpl = new Vault();
         ERC1967Proxy vaultProxy = new ERC1967Proxy(address(vaultImpl), abi.encodeCall(Vault.initialize, (owner)));
         deployed.vault = address(vaultProxy);
         console2.log("Vault:", deployed.vault);
 
-        // 2) FeeDispatcher (vault set immediately, ledger set after ledger deploy)
         FeeDispatcher feeDispatcherImpl = new FeeDispatcher();
         ERC1967Proxy feeDispatcherProxy = new ERC1967Proxy(
             address(feeDispatcherImpl),
-            abi.encodeCall(
-                FeeDispatcher.initialize,
-                (
-                    owner,
-                    deployed.vault,
-                    address(0), // batchRegistry (unused in this core deploy)
-                    address(0) // ledger (set after Ledger deployment)
-                )
-            )
+            abi.encodeCall(FeeDispatcher.initialize, (owner, deployed.vault, address(0), address(0)))
         );
         deployed.feeDispatcher = address(feeDispatcherProxy);
         console2.log("FeeDispatcher:", deployed.feeDispatcher);
 
-        // 3) Staking (requires non-zero feeDispatcher at initialize)
         Staking stakingImpl = new Staking();
         ERC1967Proxy stakingProxy = new ERC1967Proxy(
             address(stakingImpl), abi.encodeCall(Staking.initialize, (owner, deployed.feeDispatcher, rewardsDuration))
@@ -75,7 +62,6 @@ contract DeployCore is Script {
         deployed.staking = address(stakingProxy);
         console2.log("Staking:", deployed.staking);
 
-        // 4) Ledger
         Ledger ledgerImpl = new Ledger();
         ERC1967Proxy ledgerProxy = new ERC1967Proxy(
             address(ledgerImpl),
@@ -84,7 +70,6 @@ contract DeployCore is Script {
         deployed.ledger = address(ledgerProxy);
         console2.log("Ledger:", deployed.ledger);
 
-        // 5) Wire relationships and permissions
         Vault(payable(deployed.vault)).setFeeDispatcher(deployed.feeDispatcher);
         FeeDispatcher(payable(deployed.feeDispatcher)).setLedger(deployed.ledger);
 

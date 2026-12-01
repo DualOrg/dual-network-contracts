@@ -14,7 +14,6 @@ import {IFeeDispatcher} from "../src/interfaces/IFeeDispatcher.sol";
 import {UpgradeBatchRegistry} from "../script/UpgradeBatchRegistry.s.sol";
 import {Commitments} from "./helpers/Commitments.sol";
 
-/// @dev Accepts every proof for the checkpoint and fraud keys unless told to fail.
 contract CkptVerifier is ISP1Verifier {
     bool public shouldRevert;
 
@@ -28,7 +27,6 @@ contract CkptVerifier is ISP1Verifier {
     }
 }
 
-/// @dev Records the order of dispatched batch fees.
 contract CkptDispatcher is IFeeDispatcher {
     bytes32[] public dispatched;
 
@@ -46,7 +44,6 @@ contract CkptDispatcher is IFeeDispatcher {
     }
 }
 
-/// @dev The registry, its mocks and the batch, checkpoint and V1 upgrade helpers.
 abstract contract CheckpointFixture is Test {
     BatchRegistry internal reg;
     CkptVerifier internal verifier;
@@ -77,8 +74,8 @@ abstract contract CheckpointFixture is Test {
     event MinChallengeBondUpdated(uint256 oldMinimum, uint256 newMinimum);
     event MaxCheckpointBatchesUpdated(uint256 oldMaximum, uint256 newMaximum);
 
-    bytes32[] internal hashes; // hashes[n] = hash of batch n; hashes[0] = bytes32(0)
-    bytes32 internal domain; // domainSeparator() of the registry under test
+    bytes32[] internal hashes;
+    bytes32 internal domain;
 
     function setUp() public {
         vm.warp(1_000_000);
@@ -102,7 +99,6 @@ abstract contract CheckpointFixture is Test {
         return n == 0 ? bytes32(0) : keccak256(abi.encode("root", n));
     }
 
-    /// @dev Commits `k` batches with a fee on `registry` from their V4 preimages.
     function _commit(address registry, uint256 k) internal {
         for (uint256 i = 0; i < k; i++) {
             bytes memory p = Commitments.next(BatchRegistry(payable(registry)), _root(hashes.length));
@@ -112,7 +108,6 @@ abstract contract CheckpointFixture is Test {
         }
     }
 
-    /// @dev Commits `k` batches with a fee on a V1 registry (commitment and root arguments).
     function _commitV1(BatchRegistryV1 registry, uint256 k) internal {
         for (uint256 i = 0; i < k; i++) {
             uint256 n = hashes.length;
@@ -124,7 +119,6 @@ abstract contract CheckpointFixture is Test {
         }
     }
 
-    /// @dev `sha256(root_{start+1} || ... || root_end)` over the honest roots.
     function _digest(uint256 start, uint256 end) internal pure returns (bytes32) {
         bytes memory roots;
         for (uint256 n = start + 1; n <= end; n++) {
@@ -137,8 +131,6 @@ abstract contract CheckpointFixture is Test {
         return abi.encode(hashes[start], _root(start), hashes[end], _digest(start, end), domain);
     }
 
-    /// @dev A V1 proxy with 4 batches: 1 and 2 finalized by the window, a phase A checkpoint to
-    ///      batch 2, batch 3 challenged, batch 4 pending.
     function _v1Proxy() internal returns (BatchRegistryV1 v1) {
         v1 = BatchRegistryV1(payable(address(new ERC1967Proxy(address(new BatchRegistryV1()), _initDataV1()))));
         vm.prank(owner);
@@ -176,10 +168,7 @@ abstract contract CheckpointFixture is Test {
     }
 }
 
-/// @dev finalizeCheckpoint, the bond floor and the checkpoint upgrade (reinitializeCheckpoints).
 contract BatchRegistryCheckpointTest is CheckpointFixture {
-    // ── finalizeCheckpoint: effect ────────────────────────────────────────────
-
     function test_FinalizeCheckpoint_FinalizesRangeInOrderAndDispatchesFees() public {
         _commit(address(reg), 3);
 
@@ -204,7 +193,6 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
             assertTrue(reg.getBatchInfo(hashes[n]).feeDispatched);
         }
 
-        // The next checkpoint chains from the previous end.
         _commit(address(reg), 2);
         reg.finalizeCheckpoint("p", _pv(3, 5), "uri");
         assertEq(reg.highestFinalizedBatchNumber(), 5);
@@ -219,7 +207,7 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         reg.finalizeCheckpoint("p", _pv(0, 3), "uri");
 
         assertEq(reg.highestFinalizedBatchNumber(), 3);
-        assertEq(dispatcher.count(), 3); // batch 1 once (window), then 2 and 3
+        assertEq(dispatcher.count(), 3);
         assertEq(dispatcher.dispatched(0), hashes[1]);
         assertEq(dispatcher.dispatched(1), hashes[2]);
         assertEq(dispatcher.dispatched(2), hashes[3]);
@@ -233,7 +221,7 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
 
         vm.recordLogs();
         reg.finalizeCheckpoint("p", _pv(0, 2), "uri");
-        assertEq(vm.getRecordedLogs().length, 1); // CheckpointFinalized only
+        assertEq(vm.getRecordedLogs().length, 1);
         assertEq(reg.lastCheckpointBatchHash(), hashes[2]);
         assertEq(dispatcher.count(), 2);
     }
@@ -276,8 +264,6 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         assertTrue(reg.isBatchFinalized(hashes[1]));
     }
 
-    // ── finalizeCheckpoint: refusals ──────────────────────────────────────────
-
     function test_FinalizeCheckpoint_RevertsOnWrongStartHash() public {
         _commit(address(reg), 2);
         {
@@ -319,7 +305,6 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
 
     function test_FinalizeCheckpoint_RevertsOnWrongRootsDigest() public {
         _commit(address(reg), 3);
-        // A digest that differs in the middle root, and one that leaves the end root out.
         bytes32 wrongMiddle = sha256(abi.encodePacked(_root(1), keccak256("wrong"), _root(3)));
         {
             bytes memory pv = abi.encode(bytes32(0), bytes32(0), hashes[3], wrongMiddle, domain);
@@ -333,8 +318,6 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         }
     }
 
-    /// @dev The sequencer anchored batch 2 with a root that the proof does not produce: the
-    ///      checkpoint over it reverts, and the challenge resolves as fraud.
     function test_FinalizeCheckpoint_RevertsOnChallengedFraudBatchAndResolveDecides() public {
         _commit(address(reg), 1);
         bytes memory p2 = Commitments.next(reg, keccak256("lie"));
@@ -366,7 +349,6 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         skip(WINDOW);
         reg.finalizeBatch(hashes[1]);
         reg.finalizeBatch(hashes[2]);
-        // An owner rewrite lowers the finalized tip below finalized batches.
         vm.startPrank(owner);
         reg.pause();
         reg.setBatchState(hashes[2], _root(2), 0);
@@ -411,7 +393,6 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
 
     function test_FinalizeCheckpoint_RevertsWhenCheckpointAheadOfFinalized() public {
         _commit(address(reg), 3);
-        // An owner rewrite puts the checkpoint start past the finalized tip.
         vm.startPrank(owner);
         reg.pause();
         reg.setCheckpointState(hashes[2], 2);
@@ -429,8 +410,6 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         reg.recordCheckpoint("p", abi.encode(bytes32(0), bytes32(0)), "uri");
     }
 
-    // ── bond floor and checkpoint bound ───────────────────────────────────────
-
     function test_SetMinChallengeBond() public {
         vm.expectEmit(false, false, false, true, address(reg));
         emit MinChallengeBondUpdated(MIN_BOND, 20 ether);
@@ -440,7 +419,7 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
 
         vm.prank(owner);
         vm.expectRevert(BatchRegistry.BondBelowMinimum.selector);
-        reg.setMinChallengeBond(BOND + 1); // above the current bond
+        reg.setMinChallengeBond(BOND + 1);
 
         vm.prank(owner);
         vm.expectRevert(BatchRegistry.InvalidInput.selector);
@@ -491,8 +470,6 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         assertEq(reg.batchHashByNumber(2), hashes[2]);
     }
 
-    // ── upgrade from V1 ───────────────────────────────────────────────────────
-
     function test_Upgrade_BackfillsPendingBatchesAndEmitsStart() public {
         hashes = [bytes32(0)];
         BatchRegistryV1 v1 = _v1Proxy();
@@ -509,13 +486,11 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         assertEq(r.minChallengeBond(), MIN_BOND);
         assertEq(r.maxCheckpointBatches(), MAX_BATCHES);
 
-        // The first finalizing checkpoint starts at the phase A end and finalizes 3 (challenged) and 4.
         r.finalizeCheckpoint("p", _pv(2, 4), "uri");
         assertEq(r.highestFinalizedBatchNumber(), 4);
         assertEq(r.pendingWithdrawals(sequencer), BOND);
         assertEq(dispatcher.count(), 4);
 
-        // New commits chain on (the first from the pinned genesis root) and get an entry.
         vm.prank(owner);
         r.setGenesisRoot(_root(4));
         _commit(address(r), 1);
@@ -539,14 +514,8 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         assertEq(r.maxCheckpointBatches(), MAX_BATCHES);
     }
 
-    /// @dev The V4 cutover's split path (smarttoken services/proofs/docs/operations.md, steps 5 and 9):
-    ///      the implementation with no init data and the checkpoint bound while V3 is drained, then,
-    ///      once the genesis batch N (3) is anchored, `setCheckpointState` and
-    ///      `reinitializeCheckpoints` in one pause window. The verifier needs the rewrite before the
-    ///      start event, and the first checkpoint starts at hash(N).
     function test_SplitUpgrade_CutoverOrder() public {
         hashes = [bytes32(0)];
-        // V3 drained: batches 1 and 2 finalized by the window, a phase A checkpoint to batch 1.
         BatchRegistryV1 v1 =
             BatchRegistryV1(payable(address(new ERC1967Proxy(address(new BatchRegistryV1()), _initDataV1()))));
         vm.prank(owner);
@@ -558,7 +527,6 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         v1.recordCheckpoint("p", abi.encode(bytes32(0), hashes[1]), "uri");
         bytes32 initializable = 0xf0c57e16840df040f15088dc2f81fe391c3923bec73e23a9662efc9c229c6a00;
 
-        // Step 5: no initializer runs, so reinitializer(2) stays open.
         vm.startPrank(owner);
         v1.upgradeToAndCall(address(new BatchRegistry()), "");
         BatchRegistry r = BatchRegistry(payable(address(v1)));
@@ -570,9 +538,6 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         assertEq(r.maxCheckpointBatches(), MAX_BATCHES);
         assertEq(r.minChallengeBond(), 0);
 
-        // Between the steps: the owner pins G; the genesis batch N (prev_root = new_root = G, not
-        // the V3 root of N - 1) follows a legacy batch, so it must start from G; it gets its index
-        // entry at commit; no checkpoint runs.
         {
             bytes memory genesis = Commitments.preimage(3, hashes[2], _root(3), _root(3));
             assertTrue(_root(3) != r.lastIntegrityRoot());
@@ -585,7 +550,6 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         assertEq(r.batchHashByNumber(3), hashes[3]);
         vm.expectRevert(BatchRegistry.UseFinalizeCheckpoint.selector);
         r.recordCheckpoint("p", "", "uri");
-        // No domain separator before step 9: a proof of the real domain is refused.
         assertEq(r.domainSeparator(), bytes32(0));
         {
             bytes memory pv = _pv(1, 3);
@@ -594,12 +558,11 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         }
         domain = bytes32(0);
         {
-            bytes memory pv = _pv(1, 3); // batch 2, anchored before the upgrade, has no entry
+            bytes memory pv = _pv(1, 3);
             vm.expectRevert(BatchRegistry.ChainBroken.selector);
             r.finalizeCheckpoint("p", pv, "uri");
         }
 
-        // Step 9, N anchored: one pause window, nothing after N to backfill.
         vm.recordLogs();
         vm.startPrank(owner);
         r.pause();
@@ -628,7 +591,6 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         assertEq(uint256(vm.load(address(r), initializable)), 2);
         assertEq(r.minChallengeBond(), MIN_BOND);
 
-        // After the window: N + 1, N finalized by its window, then a checkpoint from hash(N).
         _commit(address(r), 1);
         assertEq(r.batchHashByNumber(4), hashes[4]);
         skip(WINDOW);
@@ -671,8 +633,6 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         );
     }
 
-    /// @dev Without a phase A checkpoint at the tip, the backfill starts after the last checkpoint
-    ///      and the first finalizing checkpoint proves the finalized batches again.
     function test_Upgrade_CheckpointBehindFinalized() public {
         hashes = [bytes32(0)];
         BatchRegistryV1 v1 =
@@ -681,7 +641,7 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         v1.setFeeDispatcher(address(dispatcher));
         _commitV1(v1, 2);
         skip(WINDOW);
-        v1.finalizeBatch(hashes[1]); // no phase A checkpoint reaches batch 1
+        v1.finalizeBatch(hashes[1]);
 
         vm.expectEmit(true, false, false, true, address(v1));
         emit FinalizingCheckpointsStarted(bytes32(0), 0);
@@ -690,7 +650,7 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         BatchRegistry r = BatchRegistry(payable(address(v1)));
         r.finalizeCheckpoint("p", _pv(0, 2), "uri");
         assertEq(r.highestFinalizedBatchNumber(), 2);
-        assertEq(dispatcher.count(), 2); // batch 1 by the window, batch 2 by the checkpoint
+        assertEq(dispatcher.count(), 2);
     }
 
     function test_FinalizeCheckpoint_RevertsOnMissingBatchHashEntry() public {
@@ -698,7 +658,6 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         BatchRegistryV1 v1 = _v1Proxy();
         _upgrade(v1, _pending(3, 4));
         BatchRegistry r = BatchRegistry(payable(address(v1)));
-        // An owner rewrite moves the checkpoint back to batch 1; batch 2 has no entry.
         vm.startPrank(owner);
         r.pause();
         r.setCheckpointState(hashes[1], 1);
@@ -734,23 +693,18 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         fresh.reinitializeCheckpoints(new bytes32[](0), MIN_BOND, MAX_BATCHES);
     }
 
-    /// @dev Every V1 slot keeps its value; only the three new variables taken from `__gap`
-    ///      (slots 18-20) change, and the OpenZeppelin namespaced slots keep theirs except the
-    ///      initialized version. The hardening variables (slots 21, 23-24) start at zero, the domain
-    ///      separator (slot 22) is set by the reinitializer, and the fields appended to `BatchInfo`
-    ///      read zero on every batch committed before the upgrade.
     function test_Upgrade_KeepsEveryStorageSlot() public {
         hashes = [bytes32(0)];
         BatchRegistryV1 v1 = _v1Proxy();
         vm.prank(owner);
-        v1.setChallengeConfig(2 hours, BOND); // a non-default value in slot 0
+        v1.setChallengeConfig(2 hours, BOND);
         address proxy = address(v1);
 
         bytes32[] memory namespaced = new bytes32[](4);
-        namespaced[0] = 0x9016d09d72d40fdae2fd8ceac6b6234c7706214fd39c1cd1e609a0528c199300; // Ownable
-        namespaced[1] = 0x237e158222e3e6968b72b9db0d8043aacf074ad9f650f0d1606b4d82ee432c00; // Ownable2Step
-        namespaced[2] = 0xcd5ed15c6e187e77e9aee88184c21f4f2182ab5827cb3b7e07fbedcd63f03300; // Pausable
-        namespaced[3] = 0x9b779b17422d0df92223018b32b4d1fa46e071723d6817e2486d003becc55f00; // ReentrancyGuard
+        namespaced[0] = 0x9016d09d72d40fdae2fd8ceac6b6234c7706214fd39c1cd1e609a0528c199300;
+        namespaced[1] = 0x237e158222e3e6968b72b9db0d8043aacf074ad9f650f0d1606b4d82ee432c00;
+        namespaced[2] = 0xcd5ed15c6e187e77e9aee88184c21f4f2182ab5827cb3b7e07fbedcd63f03300;
+        namespaced[3] = 0x9b779b17422d0df92223018b32b4d1fa46e071723d6817e2486d003becc55f00;
         bytes32 initializable = 0xf0c57e16840df040f15088dc2f81fe391c3923bec73e23a9662efc9c229c6a00;
 
         bytes32[51] memory before;
@@ -779,7 +733,6 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
             assertEq(vm.load(proxy, namespaced[i]), nsBefore[i], "namespaced slot changed");
         }
         assertEq(uint256(vm.load(proxy, initializable)), 2);
-        // The mapping at slot 18 is batchHashByNumber.
         assertEq(vm.load(proxy, keccak256(abi.encode(uint256(3), uint256(18)))), hashes[3]);
 
         for (uint256 n = 1; n <= 4; n++) {

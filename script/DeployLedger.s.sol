@@ -6,22 +6,6 @@ import {Ledger} from "../src/Ledger.sol";
 import {FeeDispatcher} from "../src/FeeDispatcher.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 
-/// @notice Deploys Ledger (implementation + UUPS proxy).
-///
-/// Required env vars:
-///   LEDGER_SENDER_ADDRESS  – address granted SENDER_ROLE for fee processing
-///   TREASURY_ADDRESS       – treasury that receives the non-dispatcher fee share
-///
-/// Optional env vars:
-///   OWNER_ADDRESS          – owner (defaults to DEPLOYER_ADDRESS)
-///   FEE_DISPATCHER_ADDRESS – FeeDispatcher proxy (optional, zero = set later)
-///   DEPLOYER_ADDRESS       – account that broadcasts txs (defaults to msg.sender)
-///
-/// Usage (dry-run):
-///   forge script script/DeployLedger.s.sol --rpc-url <RPC> -vvvv
-///
-/// Usage (broadcast):
-///   forge script script/DeployLedger.s.sol --rpc-url <RPC> --broadcast --verify -vvvv
 contract DeployLedger is Script {
     function run() external {
         address deployer = vm.envOr("DEPLOYER_ADDRESS", msg.sender);
@@ -46,18 +30,15 @@ contract DeployLedger is Script {
 
         vm.startBroadcast(deployer);
 
-        // 1. Deploy implementation (constructor calls _disableInitializers).
         Ledger implementation = new Ledger();
         console2.log("Implementation:", address(implementation));
 
-        // 2. Deploy UUPS proxy with initialize call.
         bytes memory initData =
             abi.encodeWithSelector(Ledger.initialize.selector, owner, feeDispatcher, sender, treasury);
 
         ERC1967Proxy proxy = new ERC1967Proxy(address(implementation), initData);
         console2.log("Proxy         :", address(proxy));
 
-        // 3. Wire Ledger into FeeDispatcher if provided.
         if (feeDispatcher != address(0)) {
             FeeDispatcher(payable(feeDispatcher)).setLedger(address(proxy));
             console2.log("FeeDispatcher.setLedger done");

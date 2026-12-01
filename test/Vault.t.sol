@@ -46,8 +46,6 @@ contract VaultTest is Test {
         vault.setFeeDispatcher(account);
     }
 
-    // ── initialize ───────────────────────────────────────────────────────────
-
     function test_Initialize_SetsOwner() public view {
         assertEq(vault.owner(), owner);
     }
@@ -65,8 +63,6 @@ contract VaultTest is Test {
     function test_Initialize_FeeDispatcherDefaultsToZero() public view {
         assertEq(vault.feeDispatcher(), address(0));
     }
-
-    // ── deposit ──────────────────────────────────────────────────────────────
 
     function test_Deposit_TransfersTokens() public {
         token.mint(depositor, 100 ether);
@@ -114,8 +110,6 @@ contract VaultTest is Test {
         vm.stopPrank();
     }
 
-    // ── depositDual ──────────────────────────────────────────────────────────
-
     function test_DepositDual_AcceptsETH() public {
         bytes32 orgId = keccak256("org");
         vm.deal(depositor, 1 ether);
@@ -150,8 +144,6 @@ contract VaultTest is Test {
         vm.prank(depositor);
         vault.depositDual{value: 1 ether}(keccak256("org"));
     }
-
-    // ── depositFloat ─────────────────────────────────────────────────────────
 
     function test_DepositFloat_Succeeds() public {
         vm.prank(owner);
@@ -191,8 +183,6 @@ contract VaultTest is Test {
         vault.depositFloat{value: 0}();
     }
 
-    // ── withdraw ─────────────────────────────────────────────────────────────
-
     function test_Withdraw_TransfersERC20() public {
         token.mint(address(vault), 50 ether);
         address recipient = makeAddr("recipient");
@@ -231,8 +221,6 @@ contract VaultTest is Test {
         vault.withdraw(address(token), depositor, 0);
     }
 
-    // ── withdrawDual ─────────────────────────────────────────────────────────
-
     function test_WithdrawDual_SendsETH() public {
         vm.deal(address(vault), 2 ether);
         address recipient = makeAddr("recipient");
@@ -262,8 +250,6 @@ contract VaultTest is Test {
         vm.expectRevert();
         vault.withdrawDual(depositor, 1 ether);
     }
-
-    // ── withdrawForFeeDistribution ───────────────────────────────────────────
 
     function test_WithdrawForFeeDistribution_UpdatesTotals() public {
         vm.deal(address(vault), 5 ether);
@@ -341,8 +327,6 @@ contract VaultTest is Test {
         vault.withdrawForFeeDistribution(0, FeeSource.BATCH);
     }
 
-    // ── setFeeDispatcher ─────────────────────────────────────────────────────
-
     function test_SetFeeDispatcher_Succeeds() public {
         vm.expectEmit(true, true, false, false);
         emit FeeDispatcherUpdated(address(0), feeDispatcher);
@@ -372,8 +356,6 @@ contract VaultTest is Test {
         vault.setFeeDispatcher(feeDispatcher);
     }
 
-    // ── role management ──────────────────────────────────────────────────────
-
     function test_GrantFloatDepositorRole_Succeeds() public {
         vm.prank(owner);
         vault.grantFloatDepositorRole(floatDepositor);
@@ -397,8 +379,6 @@ contract VaultTest is Test {
         assertFalse(vault.hasRole(vault.FLOAT_DEPOSITOR_ROLE(), floatDepositor));
     }
 
-    // ── pause / unpause ──────────────────────────────────────────────────────
-
     function test_Pause_OnlyOwner() public {
         vm.prank(owner);
         vault.pause();
@@ -418,8 +398,6 @@ contract VaultTest is Test {
         vault.unpause();
         assertFalse(vault.paused());
     }
-
-    // ── coverage: revert/edge paths ───────────────────────────────────────────
 
     function test_WithdrawDual_RevertsOnZeroAmount() public {
         vm.prank(owner);

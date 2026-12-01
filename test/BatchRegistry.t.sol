@@ -8,7 +8,6 @@ import {ISP1Verifier} from "@sp1-contracts/ISP1Verifier.sol";
 import {IFeeDispatcher} from "../src/interfaces/IFeeDispatcher.sol";
 import {Commitments} from "./helpers/Commitments.sol";
 
-/// @dev A mock SP1 verifier that optionally reverts to simulate invalid proofs.
 contract MockSP1Verifier is ISP1Verifier {
     bool public shouldRevert;
 
@@ -21,7 +20,6 @@ contract MockSP1Verifier is ISP1Verifier {
     }
 }
 
-/// @dev A minimal fee dispatcher mock that accepts calls without doing anything.
 contract MockFeeDispatcher is IFeeDispatcher {
     uint256 public batchFeesCalled;
     uint256 public ledgerFeesCalled;
@@ -37,7 +35,6 @@ contract MockFeeDispatcher is IFeeDispatcher {
     }
 }
 
-/// @dev A fee dispatcher that always reverts, to test failed-dispatch handling.
 contract MockRevertingFeeDispatcher is IFeeDispatcher {
     function dispatchFee(bytes32, uint256) external pure override returns (bool) {
         revert("fee dispatch failed");
@@ -48,7 +45,6 @@ contract MockRevertingFeeDispatcher is IFeeDispatcher {
     }
 }
 
-/// @dev A fee dispatcher that reports a failed pull without reverting.
 contract MockFalseFeeDispatcher is IFeeDispatcher {
     function dispatchFee(bytes32, uint256) external pure override returns (bool) {
         return false;
@@ -102,7 +98,6 @@ contract BatchRegistryTest is Test {
         return BatchRegistry(payable(address(proxy)));
     }
 
-    /// @dev Commits the next batch with `root` and returns its hash.
     function _commit(bytes32 root, uint256 fee) internal returns (bytes32) {
         bytes memory p = Commitments.next(registry, root);
         vm.prank(sequencer);
@@ -118,8 +113,6 @@ contract BatchRegistryTest is Test {
         vm.prank(owner);
         registry.setFeeDispatcher(address(feeDispatcher));
     }
-
-    // ── initialize ───────────────────────────────────────────────────────────
 
     function test_Initialize_SetsParams() public view {
         assertEq(registry.sequencer(), sequencer);
@@ -137,8 +130,6 @@ contract BatchRegistryTest is Test {
     function test_Initialize_HaltOnFraudEnabled() public view {
         assertTrue(registry.haltOnFraud());
     }
-
-    // ── commitBatch ──────────────────────────────────────────────────────────
 
     function test_CommitBatch_BasicFlow() public {
         bytes32 integrityRoot = keccak256("root1");
@@ -199,8 +190,6 @@ contract BatchRegistryTest is Test {
         assertEq(registry.getBatchInfo(Commitments.batchHash(p2)).prevBatchHash, hash1);
     }
 
-    // ── commitBatchWithProof ─────────────────────────────────────────────────
-
     function test_CommitBatchWithProof_FinalizesImmediately() public {
         bytes memory p = Commitments.next(registry, keccak256("root"));
 
@@ -212,7 +201,6 @@ contract BatchRegistryTest is Test {
         assertTrue(info.isFinalized);
     }
 
-    /// @dev A proved batch after a pending predecessor stays pending (it used to revert).
     function test_CommitBatchWithProof_StaysPendingIfPreviousBatchNotFinalized() public {
         bytes32 bHash1 = _commit(keccak256("r1"), 0);
         bytes memory p2 = Commitments.next(registry, keccak256("r2"));
@@ -234,7 +222,6 @@ contract BatchRegistryTest is Test {
 
     function test_CommitBatchWithProof_RevertsOnProofMismatch() public {
         bytes memory p = Commitments.next(registry, keccak256("root"));
-        // Public values bind to a different commitment — proof must match this batch exactly.
         bytes memory publicValues =
             abi.encode(bytes32(0), keccak256("wrong"), bytes32(0), keccak256("root"), bytes32(0));
 
@@ -252,8 +239,6 @@ contract BatchRegistryTest is Test {
         vm.prank(sequencer);
         registry.commitBatchWithProof(p, bytes("bad_proof"), publicValues, "uri", 0);
     }
-
-    // ── challengeBatch ────────────────────────────────────────────────────────
 
     function test_ChallengeBatch_RequiresBond() public {
         bytes32 bHash = _commit(keccak256("r"), 0);
@@ -282,7 +267,6 @@ contract BatchRegistryTest is Test {
     function test_ChallengeBatch_RevertsAfterChallengeWindow() public {
         bytes32 bHash = _commit(keccak256("r"), 0);
 
-        // At exactly batch.timestamp + challengeWindow the window is closed (M-2 fix).
         vm.warp(block.timestamp + CHALLENGE_WINDOW);
 
         vm.deal(challenger, CHALLENGE_BOND);
@@ -311,8 +295,6 @@ contract BatchRegistryTest is Test {
         registry.challengeBatch{value: 0.1 ether}(keccak256("nonexistent"));
     }
 
-    // ── resolveChallenge ─────────────────────────────────────────────────────
-
     function test_ResolveChallenge_SequencerCorrect_ReturnsBondToSequencer() public {
         bytes memory p = Commitments.next(registry, keccak256("r"));
         vm.prank(sequencer);
@@ -327,10 +309,8 @@ contract BatchRegistryTest is Test {
         emit ChallengeResolved(1, true, CHALLENGE_BOND);
         registry.resolveChallenge(bHash, bytes("proof"), Commitments.publicValues(registry, p));
 
-        // Pull-pattern (H-4): bond credited to sequencer's pending withdrawals.
         assertEq(registry.pendingWithdrawals(sequencer), CHALLENGE_BOND);
 
-        // The answer does not finalize; the window still does.
         BatchRegistry.BatchInfo memory info = registry.getBatchInfo(bHash);
         assertFalse(info.isFinalized);
         assertFalse(info.isChallenged);
@@ -349,7 +329,6 @@ contract BatchRegistryTest is Test {
         vm.prank(challenger);
         registry.challengeBatch{value: CHALLENGE_BOND}(bHash);
 
-        // Proof reveals fraud: same batch hash but a different (true) integrity root.
         bytes memory publicValues =
             abi.encode(bytes32(0), Commitments.commitment(p), bytes32(0), keccak256("fraudRoot"), bytes32(0));
 
@@ -357,9 +336,8 @@ contract BatchRegistryTest is Test {
         emit FraudDetected(1, challenger);
         registry.resolveChallenge(bHash, bytes("proof"), publicValues);
 
-        // Pull-pattern (H-4): bond credited to challenger's pending withdrawals.
         assertEq(registry.pendingWithdrawals(challenger), CHALLENGE_BOND);
-        assertTrue(registry.paused()); // haltOnFraud is true by default
+        assertTrue(registry.paused());
         assertTrue(registry.getBatchInfo(bHash).isRejected);
     }
 
@@ -373,8 +351,6 @@ contract BatchRegistryTest is Test {
         vm.expectRevert(BatchRegistry.BatchNotChallenged.selector);
         registry.resolveChallenge(bHash, bytes("proof"), publicValues);
     }
-
-    // ── finalizeBatch ─────────────────────────────────────────────────────────
 
     function test_FinalizeBatch_AfterChallengeWindow() public {
         bytes32 bHash = _commit(keccak256("r"), 0);
@@ -433,8 +409,6 @@ contract BatchRegistryTest is Test {
         assertEq(registry.highestFinalizedBatchNumber(), 2);
     }
 
-    // ── admin functions ───────────────────────────────────────────────────────
-
     function test_SetFeeDispatcher_UpdatesDispatcher() public {
         address newDispatcher = makeAddr("newDispatcher");
         vm.prank(owner);
@@ -485,8 +459,6 @@ contract BatchRegistryTest is Test {
         assertFalse(registry.haltOnFraud());
     }
 
-    // ── pause / unpause ───────────────────────────────────────────────────────
-
     function test_Pause_BlocksCommit() public {
         vm.prank(owner);
         registry.pause();
@@ -507,8 +479,6 @@ contract BatchRegistryTest is Test {
         assertEq(registry.batchCount(), 1);
     }
 
-    // ── setChallengeConfig bond below minimum ─────────────────────────────────
-
     function test_SetChallengeConfig_RevertsOnBondBelowMinimum() public {
         vm.prank(owner);
         registry.setMinChallengeBond(1 ether);
@@ -516,8 +486,6 @@ contract BatchRegistryTest is Test {
         vm.expectRevert(BatchRegistry.BondBelowMinimum.selector);
         registry.setChallengeConfig(1 hours, 0.1 ether);
     }
-
-    // ── pull-pattern withdrawals ──────────────────────────────────────────────
 
     function test_ClaimWithdrawal_SequencerReceivesBond() public {
         bytes memory p = Commitments.next(registry, keccak256("r"));
@@ -547,8 +515,6 @@ contract BatchRegistryTest is Test {
         registry.claimWithdrawal();
     }
 
-    // ── retryDispatchFee ──────────────────────────────────────────────────────
-
     function test_RetryDispatchFee_SucceedsAfterFailure() public {
         MockRevertingFeeDispatcher badDispatcher = new MockRevertingFeeDispatcher();
         vm.prank(owner);
@@ -562,7 +528,6 @@ contract BatchRegistryTest is Test {
 
         assertEq(registry.pendingFeeDispatch(bHash), fee);
 
-        // Swap in a working dispatcher and retry.
         vm.prank(owner);
         registry.setFeeDispatcher(address(feeDispatcher));
         registry.retryDispatchFee(bHash);
@@ -614,8 +579,6 @@ contract BatchRegistryTest is Test {
         registry.retryDispatchFee(keccak256("nonexistent"));
     }
 
-    // ── emergencyWithdraw / withdrawableSurplus ───────────────────────────────
-
     function test_EmergencyWithdraw_TransfersSurplus() public {
         vm.deal(address(registry), 1 ether);
         assertEq(registry.withdrawableSurplus(), 1 ether);
@@ -645,11 +608,8 @@ contract BatchRegistryTest is Test {
         vm.prank(challenger);
         registry.challengeBatch{value: CHALLENGE_BOND}(bHash);
 
-        // The bond is an active obligation — surplus must be 0.
         assertEq(registry.withdrawableSurplus(), 0);
     }
-
-    // ── setBatchState / setCheckpointState ────────────────────────────────────
 
     function test_SetBatchState_RevertsWhenNotPaused() public {
         vm.expectRevert();

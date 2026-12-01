@@ -10,11 +10,6 @@ import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/U
 import {IFeeDispatcher} from "./interfaces/IFeeDispatcher.sol";
 import {ILedger} from "./interfaces/ILedger.sol";
 
-/// @title Ledger
-/// @notice Partner accounting and escrow. The owner funds native DUAL;
-///         on each action the fee is split: the FeeDispatcher share is pushed
-///         via `dispatchLedgerFee{value}` so FeeDispatcher can run its own
-///         distribution logic, and the treasury share is sent directly.
 contract Ledger is
     Initializable,
     Ownable2StepUpgradeable,
@@ -29,34 +24,24 @@ contract Ledger is
     uint256 public constant BPS_DENOMINATOR = 10_000;
     uint256 public constant DEFAULT_FEE_DISPATCHER_BPS = 5_000;
 
-    /// @notice FeeDispatcher — receives its share of each action fee via DUAL push.
     IFeeDispatcher public feeDispatcher;
 
-    /// @notice Treasury address — receives the remainder of each action fee.
     address public treasury;
 
-    /// @notice Basis points sent to feeDispatcher (rest goes to treasury). Default 5000 = 50%.
     uint256 public feeDispatcherBps;
 
-    /// @notice Total native DUAL ever deposited into this contract.
     uint256 public totalDeposited;
 
-    /// @notice Total fee records processed.
     uint256 public totalRecords;
 
-    /// @notice Total fees processed across all records.
     uint256 public totalFees;
 
-    /// @notice Number of single-fee records processed.
     uint256 public totalSingleRecords;
 
-    /// @notice Number of snapshot payloads processed.
     uint256 public totalSnapshots;
 
-    /// @notice Cumulative fees successfully sent to FeeDispatcher.
     uint256 public dispatchedFees;
 
-    /// @notice Cumulative fees successfully sent to Treasury.
     uint256 public treasuryFees;
 
     mapping(bytes32 => bool) public processedRefIds;
@@ -64,12 +49,7 @@ contract Ledger is
     event Deposited(address indexed partner, uint256 amount);
     event SingleFeeProcessed(bytes32 indexed refId, uint256 indexed tokenId, uint256 fee, uint256 timestamp);
     event SnapshotFeeProcessed(
-        bytes32 indexed refId,
-        bytes32 from,
-        bytes32 to,
-        uint256 entriesCount,
-        uint256 fee,
-        bytes32 digest
+        bytes32 indexed refId, bytes32 from, bytes32 to, uint256 entriesCount, uint256 fee, bytes32 digest
     );
     event FeeDispatched(bytes32 indexed refId, uint256 toDispatcher, uint256 toTreasury);
     event FeeDispatcherUpdated(address indexed oldDispatcher, address indexed newDispatcher);
@@ -114,15 +94,11 @@ contract Ledger is
         emit TreasuryUpdated(address(0), _treasury);
     }
 
-    /// @notice Deposit native DUAL into the Ledger to fund future action fees.
-    /// @dev Restricted to owner so partner funds are controlled operationally.
     function deposit() external payable onlyOwner whenNotPaused {
         if (msg.value == 0) revert ZeroAmount();
         totalDeposited += msg.value;
         emit Deposited(msg.sender, msg.value);
     }
-
-    // -------- Fee Processing --------
 
     function processSingleFee(ILedger.SingleFeeParams calldata params)
         external
@@ -158,9 +134,7 @@ contract Ledger is
         totalSnapshots += 1;
         totalFees += params.fee;
 
-        emit SnapshotFeeProcessed(
-            params.refId, params.from, params.to, params.entriesCount, params.fee, params.digest
-        );
+        emit SnapshotFeeProcessed(params.refId, params.from, params.to, params.entriesCount, params.fee, params.digest);
 
         _dispatchFee(params.refId, params.fee);
     }
@@ -193,8 +167,6 @@ contract Ledger is
         emit FeeDispatched(refId, toDispatcher, toTreasury);
     }
 
-    // -------- Admin --------
-
     function setFeeDispatcher(address _feeDispatcher) external onlyOwner {
         if (_feeDispatcher == address(feeDispatcher)) revert UnchangedValue();
         emit FeeDispatcherUpdated(address(feeDispatcher), _feeDispatcher);
@@ -208,8 +180,6 @@ contract Ledger is
         treasury = _treasury;
     }
 
-    /// @notice Update the dispatcher/treasury split. _feeDispatcherBps is the share
-    ///         going to feeDispatcher; treasury receives the remainder.
     function setSplit(uint256 _feeDispatcherBps) external onlyOwner {
         if (_feeDispatcherBps > BPS_DENOMINATOR) revert InvalidBps();
         if (_feeDispatcherBps == feeDispatcherBps) revert UnchangedValue();

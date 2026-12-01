@@ -26,7 +26,6 @@ contract FeeDispatcherHandler is Test {
         return keccak256(abi.encode(refNonce++));
     }
 
-    // Handler is the `ledger`, so it may push ledger fees.
     function dispatchLedger(uint256 fee) public {
         fee = bound(fee, 1, 100 ether);
         vm.deal(address(this), address(this).balance + fee);
@@ -88,11 +87,9 @@ contract FeeDispatcherInvariantTest is Test {
         address[3] memory sinks = [address(new Sink()), address(new Sink()), address(new Sink())];
 
         FeeDispatcher impl = new FeeDispatcher();
-        // owner + ledger predicted as the handler.
         handler = FeeDispatcherHandler(computeCreateAddress(address(this), vm.getNonce(address(this)) + 1));
         dispatcher = FeeDispatcher(
-            payable(
-                address(
+            payable(address(
                     new ERC1967Proxy(
                         address(impl),
                         abi.encodeCall(
@@ -100,8 +97,7 @@ contract FeeDispatcherInvariantTest is Test {
                             (address(handler), makeAddr("vault"), makeAddr("batch"), address(handler))
                         )
                     )
-                )
-            )
+                ))
         );
         FeeDispatcherHandler deployed = new FeeDispatcherHandler(dispatcher, sinks);
         require(address(deployed) == address(handler), "handler addr mismatch");
@@ -109,7 +105,6 @@ contract FeeDispatcherInvariantTest is Test {
         targetContract(address(handler));
     }
 
-    /// @notice Every dispatched fee is fully accounted as distributed + retained.
     function invariant_dispatchedEqualsDistributedPlusRetained() public view {
         assertEq(
             dispatcher.totalFeesDispatched(),
@@ -118,8 +113,6 @@ contract FeeDispatcherInvariantTest is Test {
         );
     }
 
-    /// @notice Native conservation: retained fees + direct sends - emergency pulls
-    ///         equals the contract balance (no wei created or lost in distribution).
     function invariant_conservation() public view {
         assertEq(
             address(dispatcher).balance,
@@ -128,13 +121,10 @@ contract FeeDispatcherInvariantTest is Test {
         );
     }
 
-    /// @notice Distributed never exceeds dispatched (retained is non-negative).
     function invariant_distributedBounded() public view {
         assertLe(dispatcher.totalFeesDistributed(), dispatcher.totalFeesDispatched(), "distributed > dispatched");
     }
 
-    /// @notice The recipient basis-points sum never exceeds 100% — so a single
-    ///         dispatch can never try to distribute more than the fee.
     function invariant_basisPointsSumValid() public view {
         assertLe(dispatcher.totalBasisPoints(), dispatcher.BPS_DENOMINATOR(), "bps sum > 100%");
     }

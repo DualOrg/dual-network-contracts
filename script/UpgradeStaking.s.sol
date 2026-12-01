@@ -4,9 +4,6 @@ pragma solidity ^0.8.24;
 import {Script, console2} from "forge-std/Script.sol";
 import {Staking} from "../src/StakingFinal.sol";
 
-/// @dev Minimal view interface for the deployed v1 implementation, whose getters
-///      use the pre-rename field names (`totalFeesDispatched`/`totalRewardsClaimed`)
-///      and which has no `committedRewards()`. Used only to log pre-upgrade state.
 interface IStakingV1Readout {
     function owner() external view returns (address);
     function feeDispatcher() external view returns (address);
@@ -18,25 +15,6 @@ interface IStakingV1Readout {
     function totalSupply() external view returns (uint256);
 }
 
-/// @notice Upgrades the live Staking UUPS proxy from the v1 implementation to
-///         `Staking`, running `reinitializePermit()` atomically so the
-///         proxy is never live with an uninitialised ERC20Permit domain or an
-///         unseeded `committedRewards`.
-///
-/// Required env vars:
-///   STAKING_PROXY_ADDRESS – address of the deployed Staking proxy
-///
-/// Optional env vars:
-///   DEPLOYER_ADDRESS      – account that broadcasts txs (defaults to msg.sender);
-///                           MUST be the proxy owner (_authorizeUpgrade is onlyOwner).
-///
-/// Usage (dry-run):
-///   STAKING_PROXY_ADDRESS=0x69AD... \
-///   forge script script/UpgradeStaking.s.sol --rpc-url https://rpc.dual.network -vvvv
-///
-/// Usage (broadcast):
-///   STAKING_PROXY_ADDRESS=0x69AD... \
-///   forge script script/UpgradeStaking.s.sol --rpc-url https://rpc.dual.network --broadcast --verify -vvvv
 contract UpgradeStaking is Script {
     function run() external {
         address deployer = vm.envOr("DEPLOYER_ADDRESS", msg.sender);
@@ -51,7 +29,6 @@ contract UpgradeStaking is Script {
         console2.log("Current owner       :", currentOwner);
         require(currentOwner == deployer, "UpgradeStaking: deployer is not proxy owner");
 
-        // Snapshot v1 state so it can be eyeballed against post-upgrade values.
         uint256 dispatched = v1.totalFeesDispatched();
         uint256 claimed = v1.totalRewardsClaimed();
         console2.log("feeDispatcher       :", v1.feeDispatcher());
@@ -65,18 +42,13 @@ contract UpgradeStaking is Script {
 
         vm.startBroadcast(deployer);
 
-        // 1. Deploy the new implementation (constructor calls _disableInitializers).
         Staking newImpl = new Staking();
         console2.log("New implementation  :", address(newImpl));
 
-        // 2. Upgrade + initialise ERC20Permit + seed committedRewards, atomically.
-        Staking(payable(proxy)).upgradeToAndCall(
-            address(newImpl), abi.encodeCall(Staking.reinitializePermit, ())
-        );
+        Staking(payable(proxy)).upgradeToAndCall(address(newImpl), abi.encodeCall(Staking.reinitializePermit, ()));
 
         vm.stopBroadcast();
 
-        // Post-upgrade readback.
         Staking s = Staking(payable(proxy));
         console2.log("--- post-upgrade ---");
         console2.log("committedRewards         :", s.committedRewards());

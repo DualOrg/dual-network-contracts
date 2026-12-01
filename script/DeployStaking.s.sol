@@ -19,11 +19,9 @@ contract DeployStaking is Script {
 
         vm.startBroadcast(deployer);
 
-        // 1. Deploy implementation
         Staking implementation = new Staking();
         console2.log("Implementation deployed at:", address(implementation));
 
-        // 2. Deploy proxy
         bytes memory initData =
             abi.encodeWithSelector(Staking.initialize.selector, owner, feeDispatcher, rewardsDuration);
 

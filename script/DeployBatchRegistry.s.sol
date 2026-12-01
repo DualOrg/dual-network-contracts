@@ -7,7 +7,6 @@ import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.s
 
 contract DeployBatchRegistry is Script {
     function run() external {
-        // 1. Setup Environment Variables
         address deployer = vm.envOr("DEPLOYER_ADDRESS", msg.sender);
         address owner = vm.envOr("OWNER_ADDRESS", deployer);
         address sequencer = vm.envOr("SEQUENCER_ADDRESS", owner);
@@ -28,11 +27,9 @@ contract DeployBatchRegistry is Script {
 
         vm.startBroadcast(deployer);
 
-        // 2. Deploy Implementation Contract
         BatchRegistry implementation = new BatchRegistry();
         console2.log("Implementation deployed at:", address(implementation));
 
-        // 3. Prepare Initialization Data
         bytes memory initData = abi.encodeWithSelector(
             BatchRegistry.initialize.selector,
             owner,
@@ -44,7 +41,6 @@ contract DeployBatchRegistry is Script {
             challengeBond
         );
 
-        // 4. Deploy Proxy Contract
         ERC1967Proxy proxy = new ERC1967Proxy(address(implementation), initData);
 
         console2.log("BatchRegistry Proxy deployed at:", address(proxy));

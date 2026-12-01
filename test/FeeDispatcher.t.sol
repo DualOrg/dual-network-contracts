@@ -51,15 +51,11 @@ contract FeeDispatcherTest is Test {
         vault = _deployVault();
         dispatcher = _deployFeeDispatcher(address(vault), batchRegistryAddr, ledgerAddr);
 
-        // Authorize FeeDispatcher as the sole fee withdrawer on Vault
         vm.prank(owner);
         vault.setFeeDispatcher(address(dispatcher));
 
-        // Fund the vault with ETH
         vm.deal(address(vault), 10 ether);
     }
-
-    // ── initialize ───────────────────────────────────────────────────────────
 
     function test_Initialize_SetsAddresses() public view {
         assertEq(dispatcher.vault(), address(vault));
@@ -76,8 +72,6 @@ contract FeeDispatcherTest is Test {
             abi.encodeCall(FeeDispatcher.initialize, (address(0), address(vault), batchRegistryAddr, ledgerAddr))
         );
     }
-
-    // ── addRecipient ─────────────────────────────────────────────────────────
 
     function test_AddRecipient_Succeeds() public {
         vm.expectEmit(true, false, false, true);
@@ -107,7 +101,7 @@ contract FeeDispatcherTest is Test {
 
         vm.prank(owner);
         vm.expectRevert(FeeDispatcher.BasisPointsExceeded.selector);
-        dispatcher.addRecipient(payable(alice), 5000); // 6000 + 5000 > 10000
+        dispatcher.addRecipient(payable(alice), 5000);
     }
 
     function test_AddRecipient_RevertsFromNonOwner() public {
@@ -124,8 +118,6 @@ contract FeeDispatcherTest is Test {
 
         assertEq(dispatcher.totalBasisPoints(), 8000);
     }
-
-    // ── updateRecipient ──────────────────────────────────────────────────────
 
     function test_UpdateRecipient_Succeeds() public {
         vm.prank(owner);
@@ -157,8 +149,6 @@ contract FeeDispatcherTest is Test {
         dispatcher.updateRecipient(0, payable(address(0)), 5000);
     }
 
-    // ── removeRecipient ──────────────────────────────────────────────────────
-
     function test_RemoveRecipient_Succeeds() public {
         vm.prank(owner);
         dispatcher.addRecipient(payable(treasury), 5000);
@@ -179,7 +169,6 @@ contract FeeDispatcherTest is Test {
         vm.prank(owner);
         dispatcher.addRecipient(payable(second), 3000);
 
-        // Remove first; second should move to index 0
         vm.prank(owner);
         dispatcher.removeRecipient(0);
 
@@ -194,11 +183,9 @@ contract FeeDispatcherTest is Test {
         dispatcher.removeRecipient(0);
     }
 
-    // ── dispatchFee ──────────────────────────────────────────────────────────
-
     function test_DispatchFee_DistributesToRecipients() public {
         vm.prank(owner);
-        dispatcher.addRecipient(payable(treasury), 10000); // 100%
+        dispatcher.addRecipient(payable(treasury), 10000);
 
         bytes32 batchHash = keccak256("batch1");
         uint256 fee = 1 ether;
@@ -215,9 +202,9 @@ contract FeeDispatcherTest is Test {
     function test_DispatchFee_SplitsBetweenRecipients() public {
         address secondRecipient = makeAddr("second");
         vm.prank(owner);
-        dispatcher.addRecipient(payable(treasury), 7000); // 70%
+        dispatcher.addRecipient(payable(treasury), 7000);
         vm.prank(owner);
-        dispatcher.addRecipient(payable(secondRecipient), 3000); // 30%
+        dispatcher.addRecipient(payable(secondRecipient), 3000);
 
         uint256 fee = 1 ether;
         vm.prank(batchRegistryAddr);
@@ -229,7 +216,7 @@ contract FeeDispatcherTest is Test {
 
     function test_DispatchFee_RetainsUnallocatedFees() public {
         vm.prank(owner);
-        dispatcher.addRecipient(payable(treasury), 5000); // 50%
+        dispatcher.addRecipient(payable(treasury), 5000);
 
         uint256 fee = 1 ether;
         vm.prank(batchRegistryAddr);
@@ -241,7 +228,7 @@ contract FeeDispatcherTest is Test {
 
     function test_DispatchFee_DoesNothingOnZeroFee() public {
         vm.prank(batchRegistryAddr);
-        dispatcher.dispatchFee(keccak256("batch"), 0); // Should not revert
+        dispatcher.dispatchFee(keccak256("batch"), 0);
         assertEq(dispatcher.totalFeesDispatched(), 0);
     }
 
@@ -252,7 +239,6 @@ contract FeeDispatcherTest is Test {
     }
 
     function test_DispatchFee_EmitsFeeWithdrawalFailedWhenVaultEmpty() public {
-        // Drain the vault
         vm.prank(owner);
         vault.withdrawDual(owner, 10 ether);
 
@@ -276,8 +262,6 @@ contract FeeDispatcherTest is Test {
 
         assertTrue(success);
     }
-
-    // ── dispatchLedgerFee ────────────────────────────────────────────────────
 
     function test_DispatchLedgerFee_DistributesToRecipients() public {
         vm.prank(owner);
@@ -311,8 +295,6 @@ contract FeeDispatcherTest is Test {
         vm.prank(ledgerAddr);
         dispatcher.dispatchLedgerFee{value: 0.4 ether}(bytes32(uint256(99)), 0.5 ether);
     }
-
-    // ── setters ───────────────────────────────────────────────────────────────
 
     function test_SetVault_UpdatesAddress() public {
         address newVault = makeAddr("newVault");
@@ -374,8 +356,6 @@ contract FeeDispatcherTest is Test {
         dispatcher.setLedger(ledgerAddr);
     }
 
-    // ── pause / unpause ───────────────────────────────────────────────────────
-
     function test_Pause_BlocksDispatch() public {
         vm.prank(owner);
         dispatcher.addRecipient(payable(treasury), 10000);
@@ -397,10 +377,7 @@ contract FeeDispatcherTest is Test {
 
         vm.prank(batchRegistryAddr);
         dispatcher.dispatchFee(keccak256("batch"), 1 ether);
-        // no revert
     }
-
-    // ── emergencyWithdraw ─────────────────────────────────────────────────────
 
     function test_EmergencyWithdraw_Succeeds() public {
         vm.deal(address(dispatcher), 1 ether);
@@ -433,8 +410,6 @@ contract FeeDispatcherTest is Test {
         vm.prank(alice);
         dispatcher.emergencyWithdraw(payable(alice), 0.5 ether);
     }
-
-    // ── coverage: revert/edge paths ───────────────────────────────────────────
 
     function test_UpdateRecipient_RevertsOnInvalidBps() public {
         vm.startPrank(owner);

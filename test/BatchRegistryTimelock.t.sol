@@ -13,11 +13,8 @@ contract TimelockTestVerifier {
     function verifyProof(bytes32, bytes calldata, bytes calldata) external pure {}
 }
 
-/// @dev Stands in for the Safe: any contract code at the address.
 contract SafeStub {}
 
-/// @dev The owner model: the registry owner is a TimelockController whose only proposer and
-///      executor is the Safe; pause and unpause also wait for the delay.
 contract BatchRegistryTimelockTest is Test {
     BatchRegistry internal reg;
     TimelockController internal timelock;
@@ -48,7 +45,6 @@ contract BatchRegistryTimelockTest is Test {
                 ))
         );
 
-        // run() reads these from the environment; the test passes them directly.
         timelock = new TransferBatchRegistryToTimelock().transfer(reg, safe, DELAY, owner);
     }
 
@@ -77,7 +73,7 @@ contract BatchRegistryTimelockTest is Test {
         assertTrue(timelock.hasRole(timelock.EXECUTOR_ROLE(), safe));
         assertFalse(timelock.hasRole(timelock.PROPOSER_ROLE(), owner));
         assertFalse(timelock.hasRole(timelock.DEFAULT_ADMIN_ROLE(), owner));
-        assertFalse(timelock.hasRole(timelock.EXECUTOR_ROLE(), address(0))); // no open executor
+        assertFalse(timelock.hasRole(timelock.EXECUTOR_ROLE(), address(0)));
         assertEq(reg.owner(), owner);
         assertEq(reg.pendingOwner(), address(timelock));
     }
@@ -97,7 +93,6 @@ contract BatchRegistryTimelockTest is Test {
     function test_OwnerCall_WorksOnlyThroughTheTimelockAfterTheDelay() public {
         _acceptOwnership();
 
-        // Neither the old owner nor the Safe calls the registry directly.
         vm.prank(owner);
         vm.expectRevert(abi.encodeWithSelector(OwnableUpgradeable.OwnableUnauthorizedAccount.selector, owner));
         reg.setChallengeConfig(2 hours, 1 ether);
@@ -105,7 +100,6 @@ contract BatchRegistryTimelockTest is Test {
         vm.expectRevert(abi.encodeWithSelector(OwnableUpgradeable.OwnableUnauthorizedAccount.selector, safe));
         reg.setChallengeConfig(2 hours, 1 ether);
 
-        // Only the Safe proposes, with at least the minimum delay.
         bytes memory data = abi.encodeCall(BatchRegistry.setChallengeConfig, (2 hours, 1 ether));
         bytes32 proposer = timelock.PROPOSER_ROLE();
         vm.prank(owner);

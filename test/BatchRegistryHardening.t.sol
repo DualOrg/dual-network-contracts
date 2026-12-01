@@ -9,9 +9,6 @@ import {BatchRegistryV1} from "./legacy/BatchRegistryV1.sol";
 import {CheckpointFixture} from "./BatchRegistryCheckpoint.t.sol";
 import {Commitments} from "./helpers/Commitments.sol";
 
-/// @dev Regression tests of the registry hardening: root continuity, finality in order, challenge
-///      deadlines and rejection, no overwrite and the window per batch. Each audit finding
-///      (F1-F9) names its test.
 contract BatchRegistryHardeningTest is CheckpointFixture {
     event BatchRejected(uint256 indexed batchNumber, bytes32 indexed batchHash);
     event ChallengeExpired(uint256 indexed batchNumber, address indexed challenger, uint256 bondAmount);
@@ -26,21 +23,16 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         reg.challengeBatch{value: BOND}(h);
     }
 
-    /// @dev Public values of the honest proof of batch n (committed by `_commit`).
     function _batchPv(uint256 n) internal view returns (bytes memory) {
         bytes memory p = Commitments.preimage(uint64(n), hashes[n - 1], _root(n - 1), _root(n));
         return Commitments.publicValues(reg, p);
     }
 
-    /// @dev Public values that prove batch n's commitment with another new root.
     function _fraudPv(uint256 n) internal view returns (bytes memory) {
         bytes memory p = Commitments.preimage(uint64(n), hashes[n - 1], _root(n - 1), _root(n));
         return abi.encode(hashes[n - 1], Commitments.commitment(p), _root(n - 1), bytes32(uint256(0xdead)), domain);
     }
 
-    // ── fix 1 and 2: root continuity ──────────────────────────────────────────
-
-    /// @dev F9b: a proved batch that starts from an old root used to finalize at once.
     function test_CommitWithProof_RefusesBatchFromAnotherRoot() public {
         _commit(address(reg), 1);
         skip(WINDOW);
@@ -59,7 +51,6 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         vm.prank(sequencer);
         vm.expectRevert(BatchRegistry.InvalidProof.selector);
         reg.commitBatchWithProof(p, "p", pv, "u", 0);
-        // A 128-byte public value (no domain separator) is refused too.
         pv = abi.encode(bytes32(0), Commitments.commitment(p), bytes32(0), _root(1));
         vm.prank(sequencer);
         vm.expectRevert(BatchRegistry.InvalidProof.selector);
@@ -82,7 +73,7 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         vm.expectRevert(BatchRegistry.InvalidInput.selector);
         reg.commitBatch(v3, "u", 0);
         bytes memory big = bytes.concat(p);
-        big[3] = 0x01; // version 4 + 2^24
+        big[3] = 0x01;
         vm.expectRevert(BatchRegistry.InvalidInput.selector);
         reg.commitBatch(big, "u", 0);
         vm.expectRevert(BatchRegistry.InvalidInput.selector);
@@ -92,9 +83,6 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         vm.stopPrank();
     }
 
-    /// @dev Two V4 preimages and their hashes computed off-chain (Python hashlib):
-    ///      the registry reads the fields at their offsets, hashes as the protocol does, and a
-    ///      checkpoint over (0, 2] finalizes both.
     function test_CommitBatch_PinnedPreimages() public {
         bytes memory p1 =
             hex"040000000102030405060708090a0b0c0100000000000000030000002f8ecb6127ef8fe9c17a8c42ce058670cdf06d3fcbd178353197ff9e37a8b94900000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000d0b6b951d313294318002dfa2c33f529a0d58113d36dc35e0a83bb1e0f8638ec00b9556900000000";
@@ -121,8 +109,6 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         assertTrue(reg.isBatchFinalized(h2));
     }
 
-    /// @dev resolveChallenge finds fraud when the proof starts from another root than the
-    ///      predecessor's, even when the new root matches.
     function test_Resolve_ProofFromAnotherPrevRootIsFraud() public {
         _commit(address(reg), 2);
         _challenge(hashes[2]);
@@ -132,8 +118,6 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         assertTrue(_info(hashes[2]).isRejected);
         assertEq(reg.pendingWithdrawals(challenger), BOND);
     }
-
-    // ── fix 3: finality in order ──────────────────────────────────────────────
 
     function test_CommitWithProof_AfterRejectedBatchNeverFinalizes() public {
         _commit(address(reg), 2);
@@ -157,9 +141,6 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         reg.finalizeBatch(h3);
     }
 
-    // ── fix 4: resolveChallenge does not finalize ─────────────────────────────
-
-    /// @dev F9: the sequencer challenged its own batch and resolved it to skip the window.
     function test_Resolve_SelfChallengeDoesNotSkipWindow() public {
         _commit(address(reg), 1);
         vm.deal(sequencer, BOND);
@@ -175,7 +156,6 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         assertTrue(reg.isBatchFinalized(hashes[1]));
     }
 
-    /// @dev F4: resolveChallenge finalized while paused.
     function test_Resolve_RevertsWhilePaused() public {
         _commit(address(reg), 1);
         _challenge(hashes[1]);
@@ -187,7 +167,6 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         assertTrue(_info(hashes[1]).isChallenged);
     }
 
-    /// @dev F8: resolveChallenge reverted while the predecessor was not final.
     function test_Resolve_WorksBeforePredecessorFinal() public {
         _commit(address(reg), 2);
         _challenge(hashes[2]);
@@ -201,9 +180,6 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         assertEq(reg.highestFinalizedBatchNumber(), 2);
     }
 
-    // ── fix 5: rejected batches and challenge deadlines ──────────────────────
-
-    /// @dev F1: a batch proven fraudulent finalized through the window after unpause.
     function test_FraudBatchNeverFinalizes() public {
         _commit(address(reg), 3);
         skip(WINDOW);
@@ -217,7 +193,7 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         assertTrue(reg.paused());
         vm.prank(owner);
         reg.unpause();
-        skip(WINDOW); // the windows run again after the unpause
+        skip(WINDOW);
 
         vm.expectRevert(BatchRegistry.BatchIsRejected.selector);
         reg.finalizeBatch(hashes[2]);
@@ -228,7 +204,6 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
             vm.expectRevert(BatchRegistry.BatchIsRejected.selector);
             reg.finalizeCheckpoint("p", pv, "u");
         }
-        // Not challengeable again.
         vm.deal(challenger, BOND);
         vm.prank(challenger);
         vm.expectRevert(BatchRegistry.BatchIsRejected.selector);
@@ -236,7 +211,6 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         assertEq(reg.highestFinalizedBatchNumber(), 1);
     }
 
-    /// @dev F1b: with haltOnFraud false the fraud batch finalized at once.
     function test_FraudBatchNeverFinalizesWithoutHalt() public {
         vm.prank(owner);
         reg.setHaltOnFraud(false);
@@ -249,8 +223,6 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         reg.finalizeBatch(hashes[1]);
     }
 
-    /// @dev F3: an unanswered challenge locked the bond and every later finality forever; the
-    ///      owner's skip then finalized the batch after it.
     function test_ExpireChallenge_RejectsPaysChallengerAndPauses() public {
         _commit(address(reg), 3);
         _challenge(hashes[1]);
@@ -277,12 +249,11 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         assertEq(reg.pendingWithdrawals(challenger), BOND);
         assertTrue(reg.paused());
 
-        // The owner's skip no longer finalizes the batch after the rejected one.
         vm.startPrank(owner);
         reg.setBatchState(hashes[3], _root(3), 1);
         reg.unpause();
         vm.stopPrank();
-        skip(WINDOW); // the windows run again after the unpause
+        skip(WINDOW);
         vm.expectRevert(BatchRegistry.BatchIsRejected.selector);
         reg.finalizeBatch(hashes[1]);
         vm.expectRevert(BatchRegistry.ChainBroken.selector);
@@ -307,7 +278,6 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         vm.prank(owner);
         reg.unpause();
 
-        // An answer before anyone expires the challenge still counts.
         reg.resolveChallenge(hashes[1], "p", _batchPv(1));
         vm.expectRevert(BatchRegistry.BatchNotChallenged.selector);
         reg.expireChallenge(hashes[1]);
@@ -330,8 +300,6 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         assertEq(_info(hashes[1]).challengeDeadline, block.timestamp + 3 days);
     }
 
-    /// @dev Recovery is the owner's (through the timelock): rewind the tip to the last good batch,
-    ///      move the finalized tip past the rejected numbers, and anchor a new batch from there.
     function test_Recovery_OwnerRewindsPastRejectedBatch() public {
         _commit(address(reg), 3);
         skip(WINDOW);
@@ -345,7 +313,6 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         reg.unpause();
         vm.stopPrank();
 
-        // The rejected batch cannot be anchored again.
         bytes memory again = Commitments.preimage(2, hashes[1], _root(1), _root(2));
         vm.prank(sequencer);
         vm.expectRevert(BatchRegistry.BatchExists.selector);
@@ -363,10 +330,6 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         reg.finalizeBatch(hashes[2]);
     }
 
-    // ── fix 6: no overwrite ───────────────────────────────────────────────────
-
-    /// @dev F2 and F2b: the owner rewound the tip and the same batch hash was committed again,
-    ///      erasing a finalized (or challenged) batch.
     function test_Commit_RefusesExistingBatchHash() public {
         _commit(address(reg), 1);
         reg.finalizeCheckpoint("p", _pv(0, 1), "u");
@@ -395,9 +358,6 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         assertEq(_info(hashes[2]).challengeBondAmount, BOND);
     }
 
-    // ── fix 7: the window per batch ───────────────────────────────────────────
-
-    /// @dev F5: lowering the window made every pending batch final at once.
     function test_WindowChangeIsNotRetroactive() public {
         _commit(address(reg), 2);
         vm.prank(owner);
@@ -406,10 +366,8 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         skip(1);
         vm.expectRevert(BatchRegistry.ChallengePeriodActive.selector);
         reg.finalizeBatch(hashes[1]);
-        // Still challengeable inside its own window.
         _challenge(hashes[2]);
 
-        // A batch committed now gets the new window.
         _commit(address(reg), 1);
         assertEq(_info(hashes[3]).window, 1);
         skip(WINDOW);
@@ -417,10 +375,6 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         assertEq(reg.highestFinalizedBatchNumber(), 1);
     }
 
-    // ── paused time does not count ────────────────────────────────────────────
-
-    /// @dev Review 2: the deadline ran out while the pause blocked resolveChallenge, and anyone
-    ///      expired the challenge of a valid batch in the block of the unpause.
     function test_Expire_PausedTimeDoesNotCostTheSequencerItsAnswer() public {
         _commit(address(reg), 2);
         _challenge(hashes[1]);
@@ -447,8 +401,6 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         assertTrue(_info(hashes[2]).isRejected);
     }
 
-    /// @dev Review 4: the window of a batch anchored before a pause ended during it; after the
-    ///      unpause nobody could challenge and anyone could finalize.
     function test_Window_PausedTimeDoesNotCostChallengersTheirWindow() public {
         _commit(address(reg), 3);
         vm.prank(owner);
@@ -474,13 +426,10 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         assertTrue(reg.isBatchFinalized(hashes[1]));
     }
 
-    // ── the genesis root ──────────────────────────────────────────────────────
-
     event GenesisRootSet(bytes32 root);
 
     bytes32 internal constant G = keccak256("genesis root");
 
-    /// @dev A V1 registry upgraded to this one: its tip, batch 4, is a legacy batch.
     function _upgraded() internal returns (BatchRegistry r) {
         hashes = [bytes32(0)];
         BatchRegistryV1 v1 = _v1Proxy();
@@ -488,7 +437,6 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         r = BatchRegistry(payable(address(v1)));
     }
 
-    /// @dev Commits the V4 genesis batch N (prev_root = new_root = G) after the legacy tip.
     function _commitGenesis(BatchRegistry r) internal returns (bytes32 h) {
         bytes memory p = Commitments.preimage(5, hashes[4], G, G);
         vm.prank(sequencer);
@@ -497,7 +445,6 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         hashes.push(h);
     }
 
-    /// @dev Review 6: the first batch after the upgrade could carry any prev_root.
     function test_GenesisRoot_FirstCommitAfterUpgradeStartsFromIt() public {
         BatchRegistry r = _upgraded();
         bytes memory fromV3 = Commitments.preimage(5, hashes[4], _root(4), G);
@@ -524,7 +471,6 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         r.commitBatch(fromV3, "uri", FEE);
         _commitGenesis(r);
         assertEq(r.lastIntegrityRoot(), G);
-        // The batch after N continues N's root as usual.
         _commit(address(r), 1);
         assertEq(r.batchCount(), 6);
     }
@@ -532,16 +478,14 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
     function test_GenesisRoot_OnlyWhileTheTipIsLegacy() public {
         vm.startPrank(owner);
         vm.expectRevert(BatchRegistry.InvalidInput.selector);
-        reg.setGenesisRoot(G); // fresh registry, no batch
+        reg.setGenesisRoot(G);
         vm.stopPrank();
         _commit(address(reg), 1);
         vm.prank(owner);
         vm.expectRevert(BatchRegistry.InvalidInput.selector);
-        reg.setGenesisRoot(G); // the tip is a batch committed after the upgrade
+        reg.setGenesisRoot(G);
     }
 
-    /// @dev Review 6: a proof of N from any prev_root (an empty batch at N's root) used to answer a
-    ///      challenge of N; now it must start from the pinned genesis root.
     function test_GenesisRoot_ResolveComparesIt() public {
         BatchRegistry r = _upgraded();
         vm.prank(owner);
@@ -560,7 +504,7 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         vm.prank(owner);
         r2.setGenesisRoot(G);
         n = _commitGenesis(r2);
-        vm.deal(challenger, BOND); // _v1Proxy reset the balance
+        vm.deal(challenger, BOND);
         vm.prank(challenger);
         r2.challengeBatch{value: BOND}(n);
         r2.resolveChallenge(n, "p", abi.encode(hashes[4], Commitments.commitment(p), _root(4), G, domain));
@@ -568,9 +512,6 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         assertEq(r2.pendingWithdrawals(challenger), BOND);
     }
 
-    // ── one challenge per batch ───────────────────────────────────────────────
-
-    /// @dev Review 10: a batch resolved as correct could be challenged again inside its window.
     function test_Challenge_ResolvedCorrectBatchCannotBeChallengedAgain() public {
         _commit(address(reg), 1);
         _challenge(hashes[1]);
@@ -584,8 +525,6 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         reg.finalizeBatch(hashes[1]);
         assertTrue(reg.isBatchFinalized(hashes[1]));
     }
-
-    // ── domain separator ──────────────────────────────────────────────────────
 
     function _registry() internal returns (BatchRegistry r) {
         r = BatchRegistry(payable(address(new ERC1967Proxy(address(new BatchRegistry()), _initData()))));
@@ -605,8 +544,6 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         );
     }
 
-    /// @dev The expected value is off-chain EIP-712 (cast): keccak256 of abi.encode(the
-    ///      EIP712Domain type hash, keccak256("DUAL Network"), keccak256("1"), 6300, proxy).
     function test_DomainSeparator_MatchesOffChainEip712() public view {
         assertEq(address(reg), 0x5991A2dF15A8F6A256D3Ec51E99254Cd3fb576A9);
         assertEq(reg.domainSeparator(), 0x21bd20253e97937df2006de714dd8203c3652dff53930cd2cfc95550052f497b);
@@ -614,15 +551,12 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         assertEq(reg.DOMAIN_CHAIN_ID(), 6300);
     }
 
-    /// @dev Every network has the one name; its own registry address keeps its domain apart.
     function test_DomainSeparator_OtherProxyIsAnotherDomain() public {
         BatchRegistry other = _registry();
         assertEq(other.domainSeparator(), _eip712(address(other)));
         assertTrue(other.domainSeparator() != reg.domainSeparator());
     }
 
-    /// @dev A proof made for another registry (its domain separator) is refused on every proof
-    ///      path; for resolveChallenge it is not fraud and leaves the challenge open.
     function test_ProofOfAnotherRegistryIsRefused() public {
         bytes32 foreign = _registry().domainSeparator();
 
@@ -643,22 +577,16 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         pv = abi.encode(bytes32(0), bytes32(0), hashes[2], _digest(0, 2), foreign);
         vm.expectRevert(BatchRegistry.InvalidProof.selector);
         reg.finalizeCheckpoint("p", pv, "u");
-        // The same values with this registry's domain pass.
         reg.finalizeCheckpoint("p", _pv(0, 2), "u");
         assertTrue(reg.isBatchFinalized(hashes[2]));
     }
 
-    // ── upgrade: batches committed before it ──────────────────────────────────
-
-    /// @dev A legacy batch (no stored window, prev hash or deadline) uses the current window, can
-    ///      be answered with a V4 proof, and finalizes; the first new batch chains on it.
     function test_Upgrade_LegacyBatchesStillFinalize() public {
         hashes = [bytes32(0)];
         BatchRegistryV1 v1 = _v1Proxy();
         _upgrade(v1, _pending(3, 4));
         BatchRegistry r = BatchRegistry(payable(address(v1)));
 
-        // Batch 3 was challenged before the upgrade; its V4 answer settles the bond.
         bytes32 c3 = keccak256(abi.encode("c", uint256(3)));
         r.resolveChallenge(hashes[3], "p", abi.encode(hashes[2], c3, _root(2), _root(3), domain));
         assertEq(r.pendingWithdrawals(sequencer), BOND);
@@ -668,7 +596,6 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         r.finalizeBatch(hashes[4]);
         assertEq(r.highestFinalizedBatchNumber(), 4);
 
-        // The first new batch starts from the pinned genesis root (here the V1 tip's root).
         vm.prank(owner);
         r.setGenesisRoot(_root(4));
         _commit(address(r), 1);
@@ -678,8 +605,6 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         assertEq(r.highestFinalizedBatchNumber(), 5);
     }
 
-    /// @dev A challenge opened before the upgrade has no deadline: it expires one
-    ///      `MIN_CHALLENGE_RESOLUTION_WINDOW` after its batch's window.
     function test_Upgrade_LegacyChallengeExpires() public {
         hashes = [bytes32(0)];
         BatchRegistryV1 v1 = _v1Proxy();

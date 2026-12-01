@@ -71,7 +71,7 @@ contract VaultHandler is Test {
         uint8 src = batch ? FeeSource.BATCH : FeeSource.LEDGER;
         try vault.withdrawForFeeDistribution(amount, src) {
             ghost_feeWithdrawn += amount;
-            ghost_nativeOut += amount; // sent to msg.sender (this handler)
+            ghost_nativeOut += amount;
         } catch {}
     }
 
@@ -113,11 +113,12 @@ contract VaultInvariantTest is Test {
 
         Vault impl = new Vault();
         handler = VaultHandler(payable(computeCreateAddress(address(this), vm.getNonce(address(this)) + 1)));
-        vault = Vault(payable(address(new ERC1967Proxy(address(impl), abi.encodeCall(Vault.initialize, (address(handler)))))));
+        vault = Vault(
+            payable(address(new ERC1967Proxy(address(impl), abi.encodeCall(Vault.initialize, (address(handler))))))
+        );
         VaultHandler deployed = new VaultHandler(vault, token, address(sink));
         require(address(deployed) == address(handler), "handler addr mismatch");
 
-        // Handler is owner; wire it as the fee dispatcher and float depositor too.
         vm.startPrank(address(handler));
         vault.setFeeDispatcher(address(handler));
         vault.grantFloatDepositorRole(address(handler));
@@ -126,26 +127,20 @@ contract VaultInvariantTest is Test {
         targetContract(address(handler));
     }
 
-    /// @notice Native conservation: vault balance equals deposits minus all exits
-    ///         (fee withdrawals + owner withdrawals).
     function invariant_nativeConserved() public view {
         assertEq(address(vault).balance, handler.ghost_nativeIn() - handler.ghost_nativeOut(), "native not conserved");
     }
 
-    /// @notice ERC20 conservation: the vault's token balance equals deposits minus
-    ///         owner withdrawals.
     function invariant_tokenConserved() public view {
         assertEq(
             token.balanceOf(address(vault)), handler.ghost_tokenIn() - handler.ghost_tokenOut(), "token not conserved"
         );
     }
 
-    /// @notice The fee-withdrawal counter exactly tracks fee outflows.
     function invariant_feeCounterAccurate() public view {
         assertEq(vault.totalWithdrawnForFees(), handler.ghost_feeWithdrawn(), "fee counter drift");
     }
 
-    /// @notice A fee withdrawal never exceeds what the vault ever held.
     function invariant_feeWithdrawnBacked() public view {
         assertLe(vault.totalWithdrawnForFees(), handler.ghost_nativeIn(), "fees exceed deposits");
     }

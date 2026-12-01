@@ -38,7 +38,6 @@ contract BridgedNFTsHandler is Test {
         holder = _owner(id);
     }
 
-    // Handler is the sequencer + owner.
     function mint(uint256 toSeed) public {
         address to = users[bound(toSeed, 0, 2)];
         uint256 id = nextId++;
@@ -123,8 +122,10 @@ contract BridgedNFTsInvariantTest is Test {
             address(
                 new ERC1967Proxy(
                     address(impl),
-                    // sequencer = owner = handler
-                    abi.encodeCall(BridgedNFTs.initialize, ("Dual Network NFT", "DNFT", address(handler), address(handler), "ipfs://"))
+                    abi.encodeCall(
+                        BridgedNFTs.initialize,
+                        ("Dual Network NFT", "DNFT", address(handler), address(handler), "ipfs://")
+                    )
                 )
             )
         );
@@ -134,15 +135,11 @@ contract BridgedNFTsInvariantTest is Test {
         targetContract(address(handler));
     }
 
-    /// @notice Enumerable supply equals the sum of holder balances (all tokens
-    ///         are accounted to a known holder; none are orphaned).
     function invariant_supplyEqualsHolderBalances() public view {
         uint256 sum = nft.balanceOf(users[0]) + nft.balanceOf(users[1]) + nft.balanceOf(users[2]);
         assertEq(nft.totalSupply(), sum, "supply != holder balances");
     }
 
-    /// @notice A sovereign token never carries a pending force-sovereignty request
-    ///         (granting/claiming sovereignty clears any request).
     function invariant_sovereignHasNoPendingRequest() public view {
         for (uint256 i; i < handler.tokenCount(); i++) {
             uint256 id = handler.tokenAt(i);
@@ -152,7 +149,6 @@ contract BridgedNFTsInvariantTest is Test {
         }
     }
 
-    /// @notice Force-request time and requester are always set/cleared together.
     function invariant_forceRequestFieldsPaired() public view {
         for (uint256 i; i < handler.tokenCount(); i++) {
             uint256 id = handler.tokenAt(i);
@@ -162,7 +158,6 @@ contract BridgedNFTsInvariantTest is Test {
         }
     }
 
-    /// @notice Enumerable integrity: every index < totalSupply maps to a live token.
     function invariant_enumerableIndexesValid() public view {
         uint256 supply = nft.totalSupply();
         for (uint256 i; i < supply; i++) {

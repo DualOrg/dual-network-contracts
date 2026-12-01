@@ -334,8 +334,6 @@ contract LedgerTest is Test {
         ledger.processSingleFee(_single(99, 0));
     }
 
-    // ── coverage: revert/edge paths ───────────────────────────────────────────
-
     function test_Deposit_RevertsOnZeroValue() public {
         vm.expectRevert(Ledger.ZeroAmount.selector);
         vm.prank(admin);
@@ -356,7 +354,6 @@ contract LedgerTest is Test {
     }
 
     function test_DispatchFee_RevertsWhenTreasuryRejects() public {
-        // 50/50 split → treasury leg is non-zero; point it at a rejecting sink.
         RejectingTreasury bad = new RejectingTreasury();
         vm.prank(admin);
         ledger.setTreasury(address(bad));
@@ -402,7 +399,7 @@ contract LedgerTest is Test {
         ledger.withdraw(admin, 0);
 
         vm.expectRevert(Ledger.InsufficientBalance.selector);
-        ledger.withdraw(admin, 1 ether); // balance is 0
+        ledger.withdraw(admin, 1 ether);
         vm.stopPrank();
     }
 

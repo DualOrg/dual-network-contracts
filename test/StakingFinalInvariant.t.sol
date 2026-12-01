@@ -6,21 +6,12 @@ import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.s
 import {StakingV1} from "../src/legacy/StakingV1.sol";
 import {Staking} from "../src/StakingFinal.sol";
 
-/// @dev Drives randomized sequences of every state-changing entrypoint against a
-///      proxy that has ALREADY been migrated from v1 (`StakingV1`) to v2
-///      (`Staking`) carrying non-zero reward state through the real
-///      `upgradeToAndCall(reinitializePermit)` path. Encodes the solvency proof
-///      from the security review: balance always covers principal + committed + parked, and
-///      outstanding accrued rewards never exceed the committed pool — proving the
-///      cumulative→outstanding migration seed is self-consistent under any
-///      subsequent operation mix. Handler is BOTH owner and feeDispatcher.
 contract StakingFinalHandler is Test {
     Staking public immutable staking;
 
     uint256 public constant ACTOR_COUNT = 4;
     address[] public actors;
 
-    // Ghost accounting of native flows, cross-checked by invariant_conservation.
     uint256 public ghost_principalIn;
     uint256 public ghost_principalOut;
     uint256 public ghost_rewardsIn;
@@ -47,8 +38,6 @@ contract StakingFinalHandler is Test {
     function actorAt(uint256 i) external view returns (address) {
         return actors[i];
     }
-
-    // ── staker actions ────────────────────────────────────────────────────────
 
     function stake(uint256 actorSeed, uint256 amount) public useActor(actorSeed) {
         amount = bound(amount, 1, 100 ether);
@@ -93,8 +82,6 @@ contract StakingFinalHandler is Test {
         try staking.delegate(to) {} catch {}
     }
 
-    // ── reward inflows (handler == owner == feeDispatcher) ──────────────────────
-
     function sendFees(uint256 amount) public {
         amount = bound(amount, 0, 100 ether);
         vm.deal(address(this), address(this).balance + amount);
@@ -102,8 +89,6 @@ contract StakingFinalHandler is Test {
         if (ok) ghost_rewardsIn += amount;
     }
 
-    /// @dev Biased toward the rounding boundary (amounts straddling rewardsDuration
-    ///      in wei), where notify can produce scheduled < leftover.
     function sendTinyFees(uint256 amount) public {
         amount = bound(amount, 0, 5 * staking.rewardsDuration());
         vm.deal(address(this), address(this).balance + amount);
@@ -119,8 +104,6 @@ contract StakingFinalHandler is Test {
         } catch {}
     }
 
-    // ── owner / admin actions ───────────────────────────────────────────────
-
     function pauseToggle() public {
         if (staking.paused()) {
             staking.unpause();
@@ -134,8 +117,6 @@ contract StakingFinalHandler is Test {
         try staking.setRewardsDuration(dur) {} catch {}
     }
 
-    // ── time ────────────────────────────────────────────────────────────────
-
     function warp(uint256 secs) public {
         secs = bound(secs, 1, 10 days);
         vm.warp(block.timestamp + secs);
@@ -147,9 +128,8 @@ contract StakingFinalInvariantTest is Test {
     StakingFinalHandler internal handler;
 
     function setUp() public {
-        vm.warp(1_000_000); // deterministic non-zero start for timestamp checkpoints
+        vm.warp(1_000_000);
 
-        // 1. Deploy a v1 proxy with handler as owner + feeDispatcher.
         StakingV1 v1Impl = new StakingV1();
         handler = StakingFinalHandler(payable(computeCreateAddress(address(this), vm.getNonce(address(this)) + 1)));
         ERC1967Proxy proxy = new ERC1967Proxy(
@@ -159,23 +139,18 @@ contract StakingFinalInvariantTest is Test {
         require(address(deployed) == address(handler), "handler addr mismatch");
         staking = Staking(payable(address(proxy)));
 
-        // 2. Build NON-ZERO v1 reward state so the migration seed is exercised:
-        //    stake → fees → partial elapse → partial claim leaves dispatched > claimed.
         handler.stake(0, 10 ether);
         handler.stake(1, 7 ether);
         handler.sendFees(5 ether);
-        handler.warp(600); // ~1/6 through the 1h stream
+        handler.warp(600);
         handler.claim(0);
         require(StakingV1(payable(address(proxy))).totalFeesDispatched() > 0, "seed: no dispatched");
         require(StakingV1(payable(address(proxy))).totalRewardsClaimed() > 0, "seed: no claimed");
 
-        // 3. Upgrade v1 → v2 atomically with the migration (as owner).
         Staking newImpl = new Staking();
         vm.prank(address(handler));
         staking.upgradeToAndCall(address(newImpl), abi.encodeCall(Staking.reinitializePermit, ()));
 
-        // Sanity: the post-upgrade invariants must already hold at the migrated state.
-        // Reward inflow is conserved: received - claimed == committed + parked.
         assertEq(
             staking.lifetimeRewardsReceived() - staking.lifetimeRewardsClaimed(),
             staking.committedRewards() + staking.pendingRewards(),
@@ -187,27 +162,18 @@ contract StakingFinalInvariantTest is Test {
             "migrated state insolvent"
         );
 
-        // 4. Fuzz the upgraded proxy.
         targetContract(address(handler));
     }
 
-    // ── core solvency proof ─────────────────────────────────────────────────────
-
-    /// @notice THE solvency invariant: the contract always holds at least everything
-    ///         it owes — principal + outstanding committed rewards + parked rewards.
     function invariant_solvent() public view {
         uint256 reserved = staking.totalSupply() + staking.committedRewards() + staking.pendingRewards();
         assertGe(address(staking).balance, reserved, "insolvent: balance < reserved");
     }
 
-    /// @notice Principal is always fully backed by native balance.
     function invariant_principalBacked() public view {
         assertGe(address(staking).balance, staking.totalSupply(), "principal not backed");
     }
 
-    /// @notice Outstanding snapshotted rewards never exceed the committed pool, so
-    ///         `committedRewards -= amount` on claim can never underflow
-    ///         (the over-collateralization half of the proof).
     function invariant_accruedCovered() public view {
         uint256 sumAccrued;
         for (uint256 i; i < handler.ACTOR_COUNT(); i++) {
@@ -216,15 +182,10 @@ contract StakingFinalInvariantTest is Test {
         assertLe(sumAccrued, staking.committedRewards(), "accrued exceeds committed pool");
     }
 
-    /// @notice Lifetime claimed never exceeds lifetime received.
     function invariant_claimsBounded() public view {
         assertLe(staking.lifetimeRewardsClaimed(), staking.lifetimeRewardsReceived(), "claimed > received");
     }
 
-    /// @notice Reward-inflow conservation across the v1 seed + v2 fuzz (ChainSecurity
-    ///         #003): every reward DUAL received is claimed, committed, or parked.
-    ///         Holds because the migration re-bases the counter to gross received
-    ///         (net + parked), so it never under- or over-states.
     function invariant_rewardInflowConserved() public view {
         assertEq(
             staking.lifetimeRewardsReceived() - staking.lifetimeRewardsClaimed(),
@@ -233,32 +194,25 @@ contract StakingFinalInvariantTest is Test {
         );
     }
 
-    /// @notice Native conservation across the v1 seed + v2 fuzz: balance == in − out.
     function invariant_conservation() public view {
         uint256 totalIn = handler.ghost_principalIn() + handler.ghost_rewardsIn();
         uint256 totalOut = handler.ghost_principalOut() + handler.ghost_rewardsOut();
         assertEq(address(staking).balance, totalIn - totalOut, "native not conserved");
     }
 
-    // ── upgrade-specific invariants ──────────────────────────────────────────────
-
-    /// @notice The legacy `totalStaked` mirror stays equal to xDUAL supply.
     function invariant_totalStakedMirrorsSupply() public view {
         assertEq(staking.totalStaked(), staking.totalSupply(), "totalStaked != totalSupply");
     }
 
-    /// @notice The ERC20Permit domain initialised by the migration never goes blank.
     function invariant_permitDomainInitialised() public view {
         assertTrue(staking.DOMAIN_SEPARATOR() != bytes32(0), "permit domain blank");
     }
 
-    /// @notice xDUAL supply equals outstanding principal at all times.
     function invariant_supplyEqualsPrincipal() public view {
         uint256 principalOutstanding = handler.ghost_principalIn() - handler.ghost_principalOut();
         assertEq(staking.totalSupply(), principalOutstanding, "supply != outstanding principal");
     }
 
-    /// @notice Sum of active votes equals total supply (guards auto-delegation).
     function invariant_votesEqualSupply() public view {
         uint256 sumVotes;
         for (uint256 i; i < handler.ACTOR_COUNT(); i++) {
@@ -267,9 +221,6 @@ contract StakingFinalInvariantTest is Test {
         assertEq(sumVotes, staking.totalSupply(), "votes != supply");
     }
 
-    // ── liveness ──────────────────────────────────────────────────────────────
-
-    /// @notice Any holder can always fully exit, even while paused.
     function invariant_holdersCanExit() public {
         for (uint256 i; i < handler.ACTOR_COUNT(); i++) {
             address a = handler.actorAt(i);
@@ -279,7 +230,7 @@ contract StakingFinalInvariantTest is Test {
 
             uint256 snap = vm.snapshotState();
             vm.prank(a);
-            staking.exit(); // must not revert
+            staking.exit();
             vm.revertToState(snap);
         }
     }

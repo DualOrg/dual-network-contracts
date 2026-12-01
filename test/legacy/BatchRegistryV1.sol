@@ -10,7 +10,6 @@ import {ISP1Verifier} from "@sp1-contracts/ISP1Verifier.sol";
 import {EfficientHashLib} from "@solady/utils/EfficientHashLib.sol";
 import {IFeeDispatcher} from "../../src/interfaces/IFeeDispatcher.sol";
 
-/// @title BatchRegistryV1 (the implementation before the checkpoint upgrade, b1bdbbe — reference for upgrade tests)
 contract BatchRegistryV1 is
     Initializable,
     Ownable2StepUpgradeable,
@@ -276,7 +275,7 @@ contract BatchRegistryV1 is
         if (msg.value < challengeBond) revert BondTooLow();
 
         if (block.timestamp >= batch.timestamp + challengeWindow) {
-            revert ChallengePeriodActive(); // (window closed; finalize instead)
+            revert ChallengePeriodActive();
         }
 
         batch.isChallenged = true;
@@ -334,7 +333,6 @@ contract BatchRegistryV1 is
         if (batch.isFinalized) revert AlreadyFinalized();
         if (batch.isChallenged) revert AlreadyChallenged();
 
-        // M-2 fix: aligned with challengeBatch boundary.
         if (block.timestamp < batch.timestamp + challengeWindow) {
             revert ChallengePeriodActive();
         }
@@ -422,7 +420,6 @@ contract BatchRegistryV1 is
 
         (bytes32 startHash, bytes32 endHash) = abi.decode(publicValues, (bytes32, bytes32));
 
-        // First checkpoint allows any startHash; subsequent must chain.
         if (lastCheckpointBatchHash != bytes32(0)) {
             if (startHash != lastCheckpointBatchHash) revert ChainBroken();
         }

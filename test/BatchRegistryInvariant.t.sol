@@ -55,7 +55,6 @@ contract BatchRegistryHandler is Test {
         return hashes[i];
     }
 
-    // Handler is the sequencer.
     function commit(uint256 feeSeed) public {
         bytes memory p = Commitments.next(reg, keccak256(abi.encode("r", nonce)));
         nonce++;
@@ -88,7 +87,6 @@ contract BatchRegistryHandler is Test {
         try reg.resolveChallenge(bh, "proof", pv) {} catch {}
     }
 
-    /// @dev Expires a challenge, then unpauses (the handler is the owner) so the run goes on.
     function expire(uint256 hashSeed) public {
         if (hashes.length == 0) return;
         bytes32 bh = hashes[bound(hashSeed, 0, hashes.length - 1)];
@@ -103,7 +101,6 @@ contract BatchRegistryHandler is Test {
         try reg.finalizeBatch(bh) {} catch {}
     }
 
-    /// @dev An honest checkpoint from the last checkpoint to a committed batch (mock verifier).
     function checkpoint(uint256 endSeed) public {
         uint256 start = reg.lastCheckpointBatchNumber();
         if (hashes.length <= start) return;
@@ -127,7 +124,7 @@ contract BatchRegistryHandler is Test {
     }
 
     function claimSequencer() public {
-        vm.prank(address(this)); // handler is the sequencer
+        vm.prank(address(this));
         try reg.claimWithdrawal() {} catch {}
     }
 
@@ -177,8 +174,8 @@ contract BatchRegistryInvariantTest is Test {
                         abi.encodeCall(
                             BatchRegistry.initialize,
                             (
-                                address(handler), // owner
-                                address(handler), // sequencer
+                                address(handler),
+                                address(handler),
                                 address(verifier),
                                 keccak256("fraud"),
                                 keccak256("ckpt"),
@@ -192,8 +189,6 @@ contract BatchRegistryInvariantTest is Test {
         BatchRegistryHandler deployed = new BatchRegistryHandler(reg, users);
         require(address(deployed) == address(handler), "handler addr mismatch");
 
-        // Disable halt-on-fraud so fraud resolutions don't pause the handler, and
-        // wire a benign fee dispatcher.
         vm.startPrank(address(handler));
         reg.setHaltOnFraud(false);
         reg.setFeeDispatcher(address(dispatcher));
@@ -203,8 +198,6 @@ contract BatchRegistryInvariantTest is Test {
         targetContract(address(handler));
     }
 
-    /// @notice Native conservation: contract balance equals escrowed bonds +
-    ///         pending withdrawals + direct surplus - emergency withdrawals.
     function invariant_conservation() public view {
         uint256 reserved = reg.totalActiveBonds() + reg.totalPendingWithdrawals();
         assertEq(
@@ -214,14 +207,10 @@ contract BatchRegistryInvariantTest is Test {
         );
     }
 
-    /// @notice Solvency: escrowed bonds + pending withdrawals are always fully
-    ///         backed by the contract balance.
     function invariant_solvency() public view {
         assertGe(address(reg).balance, reg.totalActiveBonds() + reg.totalPendingWithdrawals(), "under-collateralized");
     }
 
-    /// @notice Finality is in order: a finalized batch is never rejected and its predecessor is
-    ///         final, so nothing after a rejected batch finalizes.
     function invariant_finalityInOrder() public view {
         uint256 n = handler.hashCount();
         for (uint256 i = 0; i < n; i++) {
@@ -232,13 +221,10 @@ contract BatchRegistryInvariantTest is Test {
         }
     }
 
-    /// @notice A checkpoint never ends past the finalized tip.
     function invariant_checkpointNotAheadOfFinalized() public view {
         assertLe(reg.lastCheckpointBatchNumber(), reg.highestFinalizedBatchNumber(), "checkpoint ahead");
     }
 
-    /// @notice The pending-withdrawals total equals the sum of per-account
-    ///         pending balances (challengers + sequencer).
     function invariant_pendingTotalsReconcile() public view {
         uint256 sum = reg.pendingWithdrawals(users[0]) + reg.pendingWithdrawals(users[1])
             + reg.pendingWithdrawals(users[2]) + reg.pendingWithdrawals(address(handler));
