@@ -197,7 +197,7 @@ contract BatchRegistryInvariantTest is Test {
         vm.startPrank(address(handler));
         reg.setHaltOnFraud(false);
         reg.setFeeDispatcher(address(dispatcher));
-        reg.reinitializeCheckpoints(new bytes32[](0), CHALLENGE_BOND, 20, "DUAL Network");
+        reg.reinitializeCheckpoints(new bytes32[](0), CHALLENGE_BOND, 20);
         vm.stopPrank();
 
         targetContract(address(handler));

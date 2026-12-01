@@ -587,17 +587,17 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
 
     // ── domain separator ──────────────────────────────────────────────────────
 
-    function _registry(string memory name) internal returns (BatchRegistry r) {
+    function _registry() internal returns (BatchRegistry r) {
         r = BatchRegistry(payable(address(new ERC1967Proxy(address(new BatchRegistry()), _initData()))));
         vm.prank(owner);
-        r.reinitializeCheckpoints(new bytes32[](0), MIN_BOND, MAX_BATCHES, name);
+        r.reinitializeCheckpoints(new bytes32[](0), MIN_BOND, MAX_BATCHES);
     }
 
-    function _eip712(string memory name, address registry) internal pure returns (bytes32) {
+    function _eip712(address registry) internal pure returns (bytes32) {
         return keccak256(
             abi.encode(
                 keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
-                keccak256(bytes(name)),
+                keccak256("DUAL Network"),
                 keccak256("1"),
                 uint256(6300),
                 registry
@@ -610,41 +610,21 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
     function test_DomainSeparator_MatchesOffChainEip712() public view {
         assertEq(address(reg), 0x5991A2dF15A8F6A256D3Ec51E99254Cd3fb576A9);
         assertEq(reg.domainSeparator(), 0x21bd20253e97937df2006de714dd8203c3652dff53930cd2cfc95550052f497b);
-        assertEq(reg.domainSeparator(), _eip712(NAME, address(reg)));
+        assertEq(reg.domainSeparator(), _eip712(address(reg)));
         assertEq(reg.DOMAIN_CHAIN_ID(), 6300);
     }
 
-    function test_DomainSeparator_SandboxNameAndOwnAddress() public {
-        BatchRegistry sandbox = _registry("DUAL Sandbox");
-        assertEq(sandbox.domainSeparator(), _eip712("DUAL Sandbox", address(sandbox)));
-        assertTrue(sandbox.domainSeparator() != reg.domainSeparator());
-        // The same name on another proxy is another domain too.
-        BatchRegistry other = _registry(NAME);
-        assertEq(other.domainSeparator(), _eip712(NAME, address(other)));
+    /// @dev Every network has the one name; its own registry address keeps its domain apart.
+    function test_DomainSeparator_OtherProxyIsAnotherDomain() public {
+        BatchRegistry other = _registry();
+        assertEq(other.domainSeparator(), _eip712(address(other)));
         assertTrue(other.domainSeparator() != reg.domainSeparator());
-    }
-
-    function test_Reinitialize_RefusesUnknownDomainName() public {
-        BatchRegistry fresh =
-            BatchRegistry(payable(address(new ERC1967Proxy(address(new BatchRegistry()), _initData()))));
-        vm.startPrank(owner);
-        vm.expectRevert(BatchRegistry.InvalidInput.selector);
-        fresh.reinitializeCheckpoints(new bytes32[](0), MIN_BOND, MAX_BATCHES, "SmartToken");
-        // The earlier product names are not the domain any more.
-        vm.expectRevert(BatchRegistry.InvalidInput.selector);
-        fresh.reinitializeCheckpoints(new bytes32[](0), MIN_BOND, MAX_BATCHES, "SmartToken Network");
-        vm.expectRevert(BatchRegistry.InvalidInput.selector);
-        fresh.reinitializeCheckpoints(new bytes32[](0), MIN_BOND, MAX_BATCHES, "SmartToken Sandbox");
-        vm.expectRevert(BatchRegistry.InvalidInput.selector);
-        fresh.reinitializeCheckpoints(new bytes32[](0), MIN_BOND, MAX_BATCHES, "");
-        vm.stopPrank();
-        assertEq(fresh.domainSeparator(), bytes32(0));
     }
 
     /// @dev A proof made for another registry (its domain separator) is refused on every proof
     ///      path; for resolveChallenge it is not fraud and leaves the challenge open.
     function test_ProofOfAnotherRegistryIsRefused() public {
-        bytes32 foreign = _registry("DUAL Sandbox").domainSeparator();
+        bytes32 foreign = _registry().domainSeparator();
 
         bytes memory p = Commitments.next(reg, _root(1));
         bytes memory pv = abi.encode(bytes32(0), Commitments.commitment(p), bytes32(0), _root(1), foreign);

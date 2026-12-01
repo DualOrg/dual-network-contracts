@@ -165,8 +165,7 @@ contract DeployAll is Script {
             .reinitializeCheckpoints(
                 new bytes32[](0),
                 vm.envOr("MIN_CHALLENGE_BOND", challengeBond),
-                vm.envOr("MAX_CHECKPOINT_BATCHES", uint256(100)),
-                vm.envString("DOMAIN_NAME")
+                vm.envOr("MAX_CHECKPOINT_BATCHES", uint256(100))
             );
 
         // 7d. Configure fee recipients in FeeDispatcher

@@ -17,7 +17,7 @@ All contracts are initialized behind UUPS proxies. The implementation constructo
 
 | Contract | Initializer inputs | Required constraints |
 | --- | --- | --- |
-| `BatchRegistry` | owner, sequencer, SP1 verifier, fraud/checkpoint vkeys, challenge window, challenge bond; then `reinitializeCheckpoints` (pending batch hashes, bond floor, `maxCheckpointBatches`, EIP-712 domain name) | Non-zero owner/sequencer/verifier, non-zero window. `reinitializeCheckpoints` is owner-only, runs once, and needs the bond at or above the floor, a non-zero floor and `maxCheckpointBatches`, and the hash of every batch after the last checkpoint. |
+| `BatchRegistry` | owner, sequencer, SP1 verifier, fraud/checkpoint vkeys, challenge window, challenge bond; then `reinitializeCheckpoints` (pending batch hashes, bond floor, `maxCheckpointBatches`) | Non-zero owner/sequencer/verifier, non-zero window. `reinitializeCheckpoints` is owner-only, runs once, and needs the bond at or above the floor, a non-zero floor and `maxCheckpointBatches`, and the hash of every batch after the last checkpoint. |
 | `FeeDispatcher` | owner, vault, batch registry, ledger | Owner is required; topology addresses may be zero and configured later. |
 | `Ledger` | owner/admin, fee dispatcher, sender, treasury | Owner/admin, sender, and treasury are required; dispatcher may be zero. |
 | `Staking` | owner, fee dispatcher, rewards duration | Owner and dispatcher are required; duration must be between one hour and 30 days. |
@@ -72,13 +72,13 @@ The protocol's EIP-712 domain (protocol V4 spec, section 5) names this registry 
 ```text
 domainSeparator = keccak256(abi.encode(
     keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
-    keccak256(bytes(name)),   // "DUAL Network" (production) or "DUAL Sandbox"
+    keccak256("DUAL Network"), // every network; verifyingContract keeps them apart
     keccak256("1"),
     6300,                     // DOMAIN_CHAIN_ID: the Dual Network chain of the accounts, not block.chainid
     address(proxy)))
 ```
 
-`reinitializeCheckpoints` stores it once, from its `domainName` argument (one of the two names, else `InvalidInput`) and the proxy's own address; there is no setter. `commitBatchWithProof`, `resolveChallenge` and `finalizeCheckpoint` refuse a proof whose separator differs (`InvalidProof`), so a proof made for another registry (sandbox, a test deployment) does not count here. Until `reinitializeCheckpoints` runs the separator is zero and every proof path refuses.
+`reinitializeCheckpoints` stores it once, from the proxy's own address; there is no setter. `commitBatchWithProof`, `resolveChallenge` and `finalizeCheckpoint` refuse a proof whose separator differs (`InvalidProof`), so a proof made for another registry (sandbox, a test deployment) does not count here. Until `reinitializeCheckpoints` runs the separator is zero and every proof path refuses.
 
 ## BatchRegistry Checkpoints
 

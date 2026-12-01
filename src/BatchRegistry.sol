@@ -247,20 +247,16 @@ contract BatchRegistry is
     ///         order (`lastCheckpointBatchNumber + 1` to `batchCount`).
     /// @param  _minChallengeBond The challenge bond floor; `challengeBond` must not be below it.
     /// @param  _maxCheckpointBatches The longest range one checkpoint may cover.
-    /// @param  domainName The EIP-712 domain name: "DUAL Network" (production) or
-    ///         "DUAL Sandbox". It fixes `domainSeparator`; there is no setter.
     function reinitializeCheckpoints(
         bytes32[] calldata batchHashes,
         uint256 _minChallengeBond,
-        uint256 _maxCheckpointBatches,
-        string calldata domainName
+        uint256 _maxCheckpointBatches
     ) external onlyOwner reinitializer(2) {
-        bytes32 nameHash = keccak256(bytes(domainName));
-        if (nameHash != keccak256("DUAL Network") && nameHash != keccak256("DUAL Sandbox")) {
-            revert InvalidInput();
-        }
-        domainSeparator =
-            keccak256(abi.encode(EIP712_DOMAIN_TYPEHASH, nameHash, keccak256("1"), DOMAIN_CHAIN_ID, address(this)));
+        domainSeparator = keccak256(
+            abi.encode(
+                EIP712_DOMAIN_TYPEHASH, keccak256("DUAL Network"), keccak256("1"), DOMAIN_CHAIN_ID, address(this)
+            )
+        );
 
         uint256 start = lastCheckpointBatchNumber;
         if (batchHashes.length != batchCount - start) revert InvalidInput();
