@@ -124,9 +124,9 @@ Between the two parts the registry is safe: `commitBatch` writes `batchHashByNum
 
 ### BatchRegistry owner: timelock and Safe
 
-The production owner of the BatchRegistry is an OpenZeppelin `TimelockController` with a minimum delay of 48 hours. The Safe multisig is its only proposer, canceller and executor; it has no admin, so its roles change only through its own delayed operations. Every owner call (upgrade, `setBatchState`, `setCheckpointState`, `setVKeys`, `setSequencer`, `setChallengeConfig`, `setChallengeResolutionWindow`, `setGenesisRoot`, `unpause`, `emergencyWithdraw`, ...) is scheduled by the Safe and executed after the delay, so anyone can see it coming. Pausing stays instant: the Safe is the registry's `pauser`, which may call `pause()` and nothing else. `unpause()` goes through the timelock. Paused time does not cost anyone: after `unpause` every pending batch's window runs again in full and an open challenge cannot expire for one `MIN_CHALLENGE_RESOLUTION_WINDOW`.
+The production owner of the BatchRegistry is an OpenZeppelin `TimelockController` with a minimum delay of 48 hours. The Safe multisig is its only proposer, canceller and executor; it has no admin, so its roles change only through its own delayed operations. Every owner call (upgrade, `setBatchState`, `setCheckpointState`, `setVKeys`, `setSequencer`, `setChallengeConfig`, `setChallengeResolutionWindow`, `setGenesisRoot`, `pause`, `unpause`, `emergencyWithdraw`, ...) is scheduled by the Safe and executed after the delay, so anyone can see it coming. Pausing also waits 48 hours: no address pauses at once. The registry still pauses itself when a challenge expires and, with `haltOnFraud`, on proven fraud. Paused time does not cost anyone: after `unpause` every pending batch's window runs again in full and an open challenge cannot expire for one `MIN_CHALLENGE_RESOLUTION_WINDOW`.
 
-`script/TransferBatchRegistryToTimelock.s.sol` (simulate only; the owner sends the transactions) deploys the timelock (`TIMELOCK_DELAY`, default 48 hours; `SAFE_ADDRESS`), sets the Safe as pauser and starts the `Ownable2Step` transfer to the timelock:
+`script/TransferBatchRegistryToTimelock.s.sol` (simulate only; the owner sends the transactions) deploys the timelock (`TIMELOCK_DELAY`, default 48 hours; `SAFE_ADDRESS`) and starts the `Ownable2Step` transfer to the timelock:
 
 ```shell
 BATCH_REGISTRY_PROXY_ADDRESS=0x... SAFE_ADDRESS=0x... DEPLOYER_ADDRESS=<owner> \
@@ -165,5 +165,5 @@ For a complete deployment, verify:
 5. `Staking.feeDispatcher()` equals the FeeDispatcher proxy.
 6. FeeDispatcher recipients and total basis points match the approved allocation.
 7. Ledger treasury, dispatcher split, and `SENDER_ROLE` assignments are correct.
-8. BatchRegistry verifier, vkeys, sequencer, challenge window, challenge bond, `minChallengeBond`, `maxCheckpointBatches`, `challengeResolutionWindow`, `pauser`, `domainSeparator` (the EIP-712 value for the network name and the proxy address) and `genesisRoot` (equal to `G` recomputed from the genesis file) are correct, and its owner is the timelock (`owner()`, the timelock's `getMinDelay()` and the Safe's proposer and executor roles).
+8. BatchRegistry verifier, vkeys, sequencer, challenge window, challenge bond, `minChallengeBond`, `maxCheckpointBatches`, `challengeResolutionWindow`, `domainSeparator` (the EIP-712 value for the network name and the proxy address) and `genesisRoot` (equal to `G` recomputed from the genesis file) are correct, and its owner is the timelock (`owner()`, the timelock's `getMinDelay()` and the Safe's proposer and executor roles).
 9. BridgedNFTs sequencer and base URI are correct.

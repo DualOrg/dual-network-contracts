@@ -802,13 +802,12 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         }
         vm.startPrank(owner);
         r.setChallengeResolutionWindow(2 days);
-        r.setPauser(challenger);
         r.pause();
         r.unpause();
         r.setGenesisRoot(keccak256("G"));
         vm.stopPrank();
         assertEq(uint256(vm.load(proxy, bytes32(uint256(21)))), 2 days, "challengeResolutionWindow slot");
-        assertEq(vm.load(proxy, bytes32(uint256(22))), bytes32(uint256(uint160(challenger))), "pauser slot");
+        assertEq(vm.load(proxy, bytes32(uint256(22))), bytes32(0), "reserved slot");
         assertEq(uint256(vm.load(proxy, bytes32(uint256(24)))), block.timestamp, "lastUnpausedAt slot");
         assertEq(vm.load(proxy, bytes32(uint256(25))), keccak256("G"), "genesisRoot slot");
         assertEq(r.owner(), owner);

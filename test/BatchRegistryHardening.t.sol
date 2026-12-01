@@ -10,8 +10,8 @@ import {CheckpointFixture} from "./BatchRegistryCheckpoint.t.sol";
 import {Commitments} from "./helpers/Commitments.sol";
 
 /// @dev Regression tests of the registry hardening: root continuity, finality in order, challenge
-///      deadlines and rejection, no overwrite, the window per batch and the pauser. Each audit
-///      finding (F1-F9) names its test.
+///      deadlines and rejection, no overwrite and the window per batch. Each audit finding
+///      (F1-F9) names its test.
 contract BatchRegistryHardeningTest is CheckpointFixture {
     event BatchRejected(uint256 indexed batchNumber, bytes32 indexed batchHash);
     event ChallengeExpired(uint256 indexed batchNumber, address indexed challenger, uint256 bondAmount);
@@ -415,40 +415,6 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         skip(WINDOW);
         reg.finalizeBatch(hashes[1]);
         assertEq(reg.highestFinalizedBatchNumber(), 1);
-    }
-
-    // ── fix 8: the pauser ─────────────────────────────────────────────────────
-
-    function test_Pauser_PausesButCannotUnpause() public {
-        address safe = makeAddr("safe");
-        vm.prank(challenger);
-        vm.expectRevert(abi.encodeWithSelector(OwnableUpgradeable.OwnableUnauthorizedAccount.selector, challenger));
-        reg.setPauser(safe);
-        vm.prank(owner);
-        reg.setPauser(safe);
-        assertEq(reg.pauser(), safe);
-        vm.prank(owner);
-        vm.expectRevert(BatchRegistry.UnchangedValue.selector);
-        reg.setPauser(safe);
-
-        vm.prank(challenger);
-        vm.expectRevert(BatchRegistry.Unauthorized.selector);
-        reg.pause();
-
-        vm.prank(safe);
-        reg.pause();
-        assertTrue(reg.paused());
-        vm.prank(safe);
-        vm.expectRevert(abi.encodeWithSelector(OwnableUpgradeable.OwnableUnauthorizedAccount.selector, safe));
-        reg.unpause();
-        vm.prank(owner);
-        reg.unpause();
-
-        vm.prank(owner);
-        reg.setPauser(address(0));
-        vm.prank(safe);
-        vm.expectRevert(BatchRegistry.Unauthorized.selector);
-        reg.pause();
     }
 
     // ── paused time does not count ────────────────────────────────────────────

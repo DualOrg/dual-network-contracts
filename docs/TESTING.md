@@ -50,8 +50,8 @@ transfer lifecycle, except the BatchRegistry checkpoint upgrade
 `test/legacy/BatchRegistryV1.sol`, run-once reinitializer, batches committed before the
 upgrade), the BatchRegistry owner timelock (`test/BatchRegistryTimelock.t.sol`) and the Staking
 upgrade. `test/BatchRegistryHardening.t.sol` holds the regression tests of the registry hardening
-(root continuity, finality in order, challenge deadlines, no overwrite, the window per batch, the
-pauser, paused time, the genesis root, one challenge per batch). `test/helpers/Commitments.sol` builds the V4 commitment preimages the registry reads. `Vault` combines ownership with `AccessControl`; ownership
+(root continuity, finality in order, challenge deadlines, no overwrite, the window per batch,
+paused time, the genesis root, one challenge per batch). `test/helpers/Commitments.sol` builds the V4 commitment preimages the registry reads. `Vault` combines ownership with `AccessControl`; ownership
 transfers do not automatically move `DEFAULT_ADMIN_ROLE`. `Ledger` uses
 `AccessControl` for `SENDER_ROLE`, but grants no `DEFAULT_ADMIN_ROLE`; its
 owner-only wrapper manages sender-role grants.

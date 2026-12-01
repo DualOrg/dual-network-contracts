@@ -82,8 +82,8 @@ contract BatchRegistry is
     /// @notice Time a challenged batch has for `resolveChallenge` before anyone may call
     ///         `expireChallenge`. Zero (unset) means `MIN_CHALLENGE_RESOLUTION_WINDOW`.
     uint256 public challengeResolutionWindow;
-    /// @notice May call `pause` (not `unpause`), besides the owner.
-    address public pauser;
+    /// @dev The dev proxies hold a removed pauser address here; kept so the later slots do not move.
+    address private __reserved;
     /// @notice The protocol's EIP-712 domain separator, with this proxy as `verifyingContract`.
     ///         Every batch and checkpoint proof commits it. Set once by `reinitializeCheckpoints`.
     bytes32 public domainSeparator;
@@ -117,7 +117,6 @@ contract BatchRegistry is
     event BatchRejected(uint256 indexed batchNumber, bytes32 indexed batchHash);
     event ChallengeExpired(uint256 indexed batchNumber, address indexed challenger, uint256 bondAmount);
     event ChallengeResolutionWindowUpdated(uint256 oldWindow, uint256 newWindow);
-    event PauserUpdated(address indexed oldPauser, address indexed newPauser);
     event GenesisRootSet(bytes32 root);
 
     /// @notice Phase A checkpoint, emitted by `recordCheckpoint` before the checkpoint upgrade.
@@ -788,17 +787,8 @@ contract BatchRegistry is
         lastCheckpointBatchNumber = _lastCheckpointBatchNumber;
     }
 
-    /// @notice The owner or the pauser. Pausing stays instant when the owner is a timelock.
-    function pause() external {
-        if (msg.sender != owner() && msg.sender != pauser) revert Unauthorized();
+    function pause() external onlyOwner {
         _pause();
-    }
-
-    /// @notice Sets the address that may pause (not unpause); `address(0)` removes it.
-    function setPauser(address _pauser) external onlyOwner {
-        if (_pauser == pauser) revert UnchangedValue();
-        emit PauserUpdated(pauser, _pauser);
-        pauser = _pauser;
     }
 
     function unpause() external onlyOwner {

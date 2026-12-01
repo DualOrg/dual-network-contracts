@@ -17,7 +17,7 @@ contract TimelockTestVerifier {
 contract SafeStub {}
 
 /// @dev The owner model: the registry owner is a TimelockController whose only proposer and
-///      executor is the Safe; the Safe pauses at once through the pauser role.
+///      executor is the Safe; pause and unpause also wait for the delay.
 contract BatchRegistryTimelockTest is Test {
     BatchRegistry internal reg;
     TimelockController internal timelock;
@@ -80,7 +80,6 @@ contract BatchRegistryTimelockTest is Test {
         assertFalse(timelock.hasRole(timelock.EXECUTOR_ROLE(), address(0))); // no open executor
         assertEq(reg.owner(), owner);
         assertEq(reg.pendingOwner(), address(timelock));
-        assertEq(reg.pauser(), safe);
     }
 
     function test_AcceptOwnership_OnlyAfterDelay() public {
@@ -144,17 +143,27 @@ contract BatchRegistryTimelockTest is Test {
         assertTrue(reg.haltOnFraud());
     }
 
-    function test_Safe_PausesAtOnceButUnpausesThroughTheTimelock() public {
+    function test_PauseAndUnpause_GoThroughTheTimelock() public {
         _acceptOwnership();
         vm.prank(safe);
+        vm.expectRevert(abi.encodeWithSelector(OwnableUpgradeable.OwnableUnauthorizedAccount.selector, safe));
         reg.pause();
+
+        bytes memory data = abi.encodeCall(BatchRegistry.pause, ());
+        _schedule(data, "pause");
+        skip(DELAY - 1);
+        vm.prank(safe);
+        vm.expectRevert();
+        timelock.execute(address(reg), 0, data, bytes32(0), "pause");
+        skip(1);
+        _execute(data, "pause");
         assertTrue(reg.paused());
 
         vm.prank(safe);
         vm.expectRevert(abi.encodeWithSelector(OwnableUpgradeable.OwnableUnauthorizedAccount.selector, safe));
         reg.unpause();
 
-        bytes memory data = abi.encodeCall(BatchRegistry.unpause, ());
+        data = abi.encodeCall(BatchRegistry.unpause, ());
         _schedule(data, "unpause");
         skip(DELAY);
         _execute(data, "unpause");

@@ -6,14 +6,14 @@ import {TimelockController} from "@openzeppelin/contracts/governance/TimelockCon
 import {BatchRegistry} from "../src/BatchRegistry.sol";
 
 /// @notice Puts the BatchRegistry owner behind a timelock: deploys an OpenZeppelin
-///         `TimelockController` whose only proposer, canceller and executor is the Safe, makes the
-///         Safe the registry's pauser (pausing stays instant), and starts the `Ownable2Step` transfer
-///         to the timelock. The Safe completes it: it schedules `acceptOwnership()` on the registry
-///         through the timelock and executes it after the delay (docs/DEPLOYMENT.md, "Owner").
+///         `TimelockController` whose only proposer, canceller and executor is the Safe, and starts
+///         the `Ownable2Step` transfer to the timelock. The Safe completes it: it schedules
+///         `acceptOwnership()` on the registry through the timelock and executes it after the delay
+///         (docs/DEPLOYMENT.md, "Owner").
 ///
 /// Required env vars:
 ///   BATCH_REGISTRY_PROXY_ADDRESS – the BatchRegistry proxy
-///   SAFE_ADDRESS                 – the Safe multisig: proposer, canceller, executor and pauser
+///   SAFE_ADDRESS                 – the Safe multisig: proposer, canceller and executor
 ///
 /// Optional env vars:
 ///   TIMELOCK_DELAY               – minimum delay in seconds (default 48 hours, the production value)
@@ -45,7 +45,6 @@ contract TransferBatchRegistryToTimelock is Script {
         vm.startBroadcast(deployer);
         // admin = address(0): the roles change only through the timelock itself.
         timelock = new TimelockController(delay, safeOnly, safeOnly, address(0));
-        if (registry.pauser() != safe) registry.setPauser(safe);
         registry.transferOwnership(address(timelock));
         vm.stopBroadcast();
 
@@ -54,7 +53,6 @@ contract TransferBatchRegistryToTimelock is Script {
         console2.log("TimelockController          :", address(timelock));
         console2.log("Delay (s)                   :", delay);
         console2.log("Safe (proposer, executor)   :", safe);
-        console2.log("Pauser                      :", registry.pauser());
         console2.log("Pending owner               :", registry.pendingOwner());
         console2.log("The Safe schedules and, after the delay, executes on the timelock:");
         console2.log("  target :", address(registry));

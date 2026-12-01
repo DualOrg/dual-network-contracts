@@ -28,7 +28,7 @@ All contracts are initialized behind UUPS proxies. The implementation constructo
 
 | Contract | Privileged actors |
 | --- | --- |
-| `BatchRegistry` | Owner (a `TimelockController` behind the Safe, see [DEPLOYMENT.md](DEPLOYMENT.md#batchregistry-owner-timelock-and-safe)) configures/upgrades/unpauses; owner or pauser (the Safe) pauses at once; sequencer commits batches; anyone finalizes, answers a challenge with a proof, or expires an unanswered challenge. |
+| `BatchRegistry` | Owner (a `TimelockController` behind the Safe, see [DEPLOYMENT.md](DEPLOYMENT.md#batchregistry-owner-timelock-and-safe)) configures/upgrades/pauses/unpauses; sequencer commits batches; anyone finalizes, answers a challenge with a proof, or expires an unanswered challenge. |
 | `FeeDispatcher` | Owner configures/upgrades/pauses; only configured BatchRegistry or Ledger can dispatch. |
 | `Ledger` | Owner funds/configures/upgrades/pauses; `SENDER_ROLE` processes fee records. |
 | `Staking` | Owner configures/upgrades/pauses/adds bonuses; only FeeDispatcher may send fee rewards through `receive()`. |
