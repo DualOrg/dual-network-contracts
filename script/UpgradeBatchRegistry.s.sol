@@ -24,7 +24,7 @@ import {BatchRegistry} from "../src/BatchRegistry.sol";
 /// "BatchRegistry checkpoint upgrade"): `upgradeToAndCall(implementation, "")` and
 /// `setMaxCheckpointBatches` before the genesis batch is anchored, then `setCheckpointState` and
 /// `reinitializeCheckpoints` in one pause window. Run this script only on a registry whose
-/// `setCheckpointState(hash(N), batchNumber(N))` (spec 12.1 step 6) already ran: the verifier
+/// `setCheckpointState(hash(N), batchNumber(N))` already ran: the verifier
 /// accepts that rewrite only before the start event this upgrade emits, and `reinitializer(2)`
 /// cannot run again.
 ///
@@ -44,7 +44,7 @@ contract UpgradeBatchRegistry is Script {
         require(registry.owner() == deployer, "UpgradeBatchRegistry: deployer is not proxy owner");
 
         console2.log("=== BatchRegistry Upgrade (finalizing checkpoints) ===");
-        console2.log("WARNING: run only after the V4 cutover setCheckpointState (spec 12.1 step 6);");
+        console2.log("WARNING: run only after the V4 cutover setCheckpointState;");
         console2.log("         the start event is final and reinitializer(2) cannot run again.");
         console2.log("Proxy                       :", proxy);
         console2.log("Owner                       :", deployer);

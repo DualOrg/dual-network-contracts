@@ -34,9 +34,9 @@ contract BatchRegistry is
         uint256 challengeDeadline;
     }
 
-    /// @notice The `version` of a batch commitment (spec 9.1): u32 4, little-endian.
+    /// @notice The `version` of a batch commitment: u32 4, little-endian.
     bytes4 public constant COMMITMENT_VERSION = 0x04000000;
-    /// @notice Length of the Borsh batch commitment preimage (spec 9.1).
+    /// @notice Length of the Borsh batch commitment preimage.
     uint256 public constant COMMITMENT_LENGTH = 164;
     /// @notice Floor of `challengeResolutionWindow`, and its value while unset.
     uint256 public constant MIN_CHALLENGE_RESOLUTION_WINDOW = 1 days;
@@ -91,7 +91,7 @@ contract BatchRegistry is
     ///         or a challenge deadline: both run again from here.
     uint256 public lastUnpausedAt;
     /// @notice The `prev_root` of the first batch after the hardening upgrade: the V4 genesis root
-    ///         `G` (spec 12.4). Set once by the owner, before that batch is anchored.
+    ///         `G`. Set once by the owner, before that batch is anchored.
     bytes32 public genesisRoot;
 
     event BatchAnchored(
@@ -279,7 +279,7 @@ contract BatchRegistry is
 
     function _authorizeUpgrade(address) internal override onlyOwner {}
 
-    /// @notice Anchors a batch optimistically from its 164-byte Borsh commitment preimage (spec 9.1).
+    /// @notice Anchors a batch optimistically from its 164-byte Borsh commitment preimage.
     ///         The commitment must be version 4, continue the chain (`prev_hash == lastBatchHash`)
     ///         and the root (`prev_root == lastIntegrityRoot`, or `genesisRoot` after a batch committed
     ///         before the hardening upgrade); `new_root` becomes the batch's root.
@@ -318,7 +318,7 @@ contract BatchRegistry is
         );
     }
 
-    /// @dev Reads the spec 9.1 fields the registry checks: `prev_hash` at 60, `prev_root` at 92,
+    /// @dev Reads the fields the registry checks: `prev_hash` at 60, `prev_root` at 92,
     ///      `new_root` at 124; `commitment = sha256(preimage)`.
     function _readCommitment(bytes calldata preimage)
         internal
@@ -390,7 +390,7 @@ contract BatchRegistry is
     }
 
     /// @dev A batch committed before the hardening upgrade: it stores no window. The batch after it
-    ///      (the V4 genesis batch follows the last V3 batch, spec 12.2) starts from `genesisRoot`.
+    ///      (the V4 genesis batch follows the last V3 batch) starts from `genesisRoot`.
     function _isLegacy(bytes32 batchHash) internal view returns (bool) {
         return batchHash != bytes32(0) && batches[batchHash].window == 0;
     }
@@ -807,7 +807,7 @@ contract BatchRegistry is
     }
 
     /// @notice Pins `genesisRoot`, the `prev_root` of the first batch after the hardening upgrade
-    ///         (the V4 genesis root `G`, spec 12.4). Once, non-zero, and only while the tip is a
+    ///         (the V4 genesis root `G`). Once, non-zero, and only while the tip is a
     ///         batch committed before the upgrade.
     function setGenesisRoot(bytes32 root) external onlyOwner {
         if (root == bytes32(0) || genesisRoot != bytes32(0) || !_isLegacy(lastBatchHash)) revert InvalidInput();

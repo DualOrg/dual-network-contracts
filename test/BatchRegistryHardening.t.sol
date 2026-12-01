@@ -92,8 +92,8 @@ contract BatchRegistryHardeningTest is CheckpointFixture {
         vm.stopPrank();
     }
 
-    /// @dev Two V4 preimages and their hashes computed off-chain (Python hashlib, spec 9.1/9.2):
-    ///      the registry reads the fields at the spec offsets, hashes as the protocol does, and a
+    /// @dev Two V4 preimages and their hashes computed off-chain (Python hashlib):
+    ///      the registry reads the fields at their offsets, hashes as the protocol does, and a
     ///      checkpoint over (0, 2] finalizes both.
     function test_CommitBatch_PinnedPreimages() public {
         bytes memory p1 =

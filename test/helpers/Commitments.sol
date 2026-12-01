@@ -3,7 +3,7 @@ pragma solidity ^0.8.24;
 
 import {BatchRegistry} from "../../src/BatchRegistry.sol";
 
-/// @dev Builds V4 batch commitment preimages, `borsh(BatchCommitment)` (protocol V4 spec 9.1), and
+/// @dev Builds V4 batch commitment preimages, `borsh(BatchCommitment)`, and
 ///      the values the registry derives from them. Fields the registry does not read (id,
 ///      action_count, actions_root, when_created) are zero; `sequence` keeps preimages distinct.
 library Commitments {
@@ -46,7 +46,6 @@ library Commitments {
         return sha256(p);
     }
 
-    /// @dev `sha256(prev_hash || commitment)` (spec 9.2).
     function batchHash(bytes memory p) internal pure returns (bytes32) {
         return sha256(abi.encodePacked(prevHash(p), sha256(p)));
     }
