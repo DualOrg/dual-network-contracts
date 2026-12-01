@@ -736,8 +736,8 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
 
     /// @dev Every V1 slot keeps its value; only the three new variables taken from `__gap`
     ///      (slots 18-20) change, and the OpenZeppelin namespaced slots keep theirs except the
-    ///      initialized version. The hardening variables (slots 21-22, 24-25) start at zero, the domain
-    ///      separator (slot 23) is set by the reinitializer, and the fields appended to `BatchInfo`
+    ///      initialized version. The hardening variables (slots 21, 23-24) start at zero, the domain
+    ///      separator (slot 22) is set by the reinitializer, and the fields appended to `BatchInfo`
     ///      read zero on every batch committed before the upgrade.
     function test_Upgrade_KeepsEveryStorageSlot() public {
         hashes = [bytes32(0)];
@@ -772,7 +772,7 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         for (uint256 i = 0; i < 51; i++) {
             if (i == 19) assertEq(uint256(vm.load(proxy, bytes32(i))), MIN_BOND, "minChallengeBond slot");
             else if (i == 20) assertEq(uint256(vm.load(proxy, bytes32(i))), MAX_BATCHES, "maxCheckpointBatches slot");
-            else if (i == 23) assertEq(vm.load(proxy, bytes32(i)), domain, "domainSeparator slot");
+            else if (i == 22) assertEq(vm.load(proxy, bytes32(i)), domain, "domainSeparator slot");
             else assertEq(vm.load(proxy, bytes32(i)), before[i], "slot changed");
         }
         for (uint256 i = 0; i < 4; i++) {
@@ -805,9 +805,8 @@ contract BatchRegistryCheckpointTest is CheckpointFixture {
         r.setGenesisRoot(keccak256("G"));
         vm.stopPrank();
         assertEq(uint256(vm.load(proxy, bytes32(uint256(21)))), 2 days, "challengeResolutionWindow slot");
-        assertEq(vm.load(proxy, bytes32(uint256(22))), bytes32(0), "reserved slot");
-        assertEq(uint256(vm.load(proxy, bytes32(uint256(24)))), block.timestamp, "lastUnpausedAt slot");
-        assertEq(vm.load(proxy, bytes32(uint256(25))), keccak256("G"), "genesisRoot slot");
+        assertEq(uint256(vm.load(proxy, bytes32(uint256(23)))), block.timestamp, "lastUnpausedAt slot");
+        assertEq(vm.load(proxy, bytes32(uint256(24))), keccak256("G"), "genesisRoot slot");
         assertEq(r.owner(), owner);
         assertEq(r.challengeWindow(), 2 hours);
         assertEq(r.challengeBond(), BOND);
