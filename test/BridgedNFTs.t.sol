@@ -2,7 +2,9 @@
 pragma solidity ^0.8.24;
 
 import {Test} from "forge-std/Test.sol";
-import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
+import {
+    ERC1967Proxy
+} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {BridgedNFTs} from "../src/BridgedNFTs.sol";
 
 contract BridgedNFTsTest is Test {
@@ -18,20 +20,39 @@ contract BridgedNFTsTest is Test {
     string constant BASE_URI = "ipfs://base/";
 
     event SovereigntyReleased(uint256 indexed tokenId, address indexed owner);
-    event SovereigntyForceClaimed(uint256 indexed tokenId, address indexed owner);
+    event SovereigntyForceClaimed(
+        uint256 indexed tokenId,
+        address indexed owner
+    );
     event SovereigntyRenounced(uint256 indexed tokenId, address indexed owner);
-    event ForceSovereigntyRequested(uint256 indexed tokenId, address indexed owner);
-    event ForceSovereigntyCancelled(uint256 indexed tokenId, address indexed owner);
+    event ForceSovereigntyRequested(
+        uint256 indexed tokenId,
+        address indexed owner
+    );
+    event ForceSovereigntyCancelled(
+        uint256 indexed tokenId,
+        address indexed owner
+    );
     event BaseUriSet(string oldBaseUri, string newBaseUri);
-    event SequencerUpdated(address indexed oldSequencer, address indexed newSequencer);
+    event SequencerUpdated(
+        address indexed oldSequencer,
+        address indexed newSequencer
+    );
 
-    function _deployNFT(string memory name_, string memory symbol_, address seq, address _owner, string memory baseUri)
-        internal
-        returns (BridgedNFTs)
-    {
+    function _deployNFT(
+        string memory name_,
+        string memory symbol_,
+        address seq,
+        address _owner,
+        string memory baseUri
+    ) internal returns (BridgedNFTs) {
         BridgedNFTs impl = new BridgedNFTs();
         ERC1967Proxy proxy = new ERC1967Proxy(
-            address(impl), abi.encodeCall(BridgedNFTs.initialize, (name_, symbol_, seq, _owner, baseUri))
+            address(impl),
+            abi.encodeCall(
+                BridgedNFTs.initialize,
+                (name_, symbol_, seq, _owner, baseUri)
+            )
         );
         return BridgedNFTs(address(proxy));
     }
@@ -39,6 +60,8 @@ contract BridgedNFTsTest is Test {
     function setUp() public {
         nft = _deployNFT(NAME, SYMBOL, sequencer, owner, BASE_URI);
     }
+
+    // ── initialize ───────────────────────────────────────────────────────────
 
     function test_NameAndSymbol_AreCanonical() public view {
         assertEq(nft.name(), NAME);
@@ -63,7 +86,11 @@ contract BridgedNFTsTest is Test {
         BridgedNFTs impl = new BridgedNFTs();
         vm.expectRevert(BridgedNFTs.ZeroAddress.selector);
         new ERC1967Proxy(
-            address(impl), abi.encodeCall(BridgedNFTs.initialize, (NAME, SYMBOL, address(0), owner, BASE_URI))
+            address(impl),
+            abi.encodeCall(
+                BridgedNFTs.initialize,
+                (NAME, SYMBOL, address(0), owner, BASE_URI)
+            )
         );
     }
 
@@ -71,9 +98,15 @@ contract BridgedNFTsTest is Test {
         BridgedNFTs impl = new BridgedNFTs();
         vm.expectRevert(BridgedNFTs.ZeroAddress.selector);
         new ERC1967Proxy(
-            address(impl), abi.encodeCall(BridgedNFTs.initialize, (NAME, SYMBOL, sequencer, address(0), BASE_URI))
+            address(impl),
+            abi.encodeCall(
+                BridgedNFTs.initialize,
+                (NAME, SYMBOL, sequencer, address(0), BASE_URI)
+            )
         );
     }
+
+    // ── sequencerMint ─────────────────────────────────────────────────────────
 
     function test_SequencerMint_MintsToken() public {
         vm.prank(sequencer);
@@ -97,6 +130,8 @@ contract BridgedNFTsTest is Test {
         vm.prank(sequencer);
         nft.sequencerMint(alice, 1);
     }
+
+    // ── sequencerTransfer ─────────────────────────────────────────────────────
 
     function test_SequencerTransfer_TransfersToken() public {
         vm.prank(sequencer);
@@ -140,6 +175,8 @@ contract BridgedNFTsTest is Test {
         nft.sequencerTransfer(alice, bob, 1);
     }
 
+    // ── sequencerBurn ─────────────────────────────────────────────────────────
+
     function test_SequencerBurn_BurnsToken() public {
         vm.prank(sequencer);
         nft.sequencerMint(alice, 1);
@@ -160,6 +197,8 @@ contract BridgedNFTsTest is Test {
         vm.prank(sequencer);
         nft.sequencerBurn(1);
     }
+
+    // ── sequencerReleaseSovereignty ───────────────────────────────────────────
 
     function test_ReleaseSovereignty_SetsFlag() public {
         vm.prank(sequencer);
@@ -184,12 +223,15 @@ contract BridgedNFTsTest is Test {
         nft.sequencerReleaseSovereignty(1);
     }
 
+    // ── sovereign user transfers ───────────────────────────────────────────────
+
     function test_SovereignUser_CanTransferDirectly() public {
         vm.prank(sequencer);
         nft.sequencerMint(alice, 1);
         vm.prank(sequencer);
         nft.sequencerReleaseSovereignty(1);
 
+        // Alice can now transfer using standard ERC721 transfer
         vm.prank(alice);
         nft.transferFrom(alice, bob, 1);
 
@@ -204,6 +246,8 @@ contract BridgedNFTsTest is Test {
         vm.prank(alice);
         nft.transferFrom(alice, bob, 1);
     }
+
+    // ── requestForceSovereignty ────────────────────────────────────────────────
 
     function test_RequestForceSovereignty_RecordsRequest() public {
         vm.prank(sequencer);
@@ -249,6 +293,8 @@ contract BridgedNFTsTest is Test {
         nft.requestForceSovereignty(1);
     }
 
+    // ── executeForceSovereignty ────────────────────────────────────────────────
+
     function test_ExecuteForceSovereignty_AfterDelay() public {
         vm.prank(sequencer);
         nft.sequencerMint(alice, 1);
@@ -280,6 +326,7 @@ contract BridgedNFTsTest is Test {
         vm.prank(sequencer);
         nft.sequencerMint(alice, 1);
 
+        // forceSovereigntyRequester[1] == address(0) != alice → NotRequester (checked first)
         vm.expectRevert(BridgedNFTs.NotRequester.selector);
         vm.prank(alice);
         nft.executeForceSovereignty(1);
@@ -293,10 +340,13 @@ contract BridgedNFTsTest is Test {
 
         vm.warp(block.timestamp + nft.FORCE_EXIT_DELAY() + 1);
 
+        // Bob doesn't own token 1
         vm.expectRevert(BridgedNFTs.NotOwner.selector);
         vm.prank(bob);
         nft.executeForceSovereignty(1);
     }
+
+    // ── cancelForceSovereignty ─────────────────────────────────────────────────
 
     function test_CancelForceSovereignty_ClearsRequest() public {
         vm.prank(sequencer);
@@ -322,6 +372,8 @@ contract BridgedNFTsTest is Test {
         nft.cancelForceSovereignty(1);
     }
 
+    // ── userRenounceSovereignty ────────────────────────────────────────────────
+
     function test_UserRenounceSovereignty_ClearsFlag() public {
         vm.prank(sequencer);
         nft.sequencerMint(alice, 1);
@@ -345,6 +397,8 @@ contract BridgedNFTsTest is Test {
         nft.userRenounceSovereignty(1);
     }
 
+    // ── setBaseUri ────────────────────────────────────────────────────────────
+
     function test_SetBaseUri_UpdatesUri() public {
         string memory newUri = "ipfs://new/";
         vm.expectEmit(false, false, false, true);
@@ -358,6 +412,8 @@ contract BridgedNFTsTest is Test {
         vm.prank(alice);
         nft.setBaseUri("ipfs://hack/");
     }
+
+    // ── setSequencer ──────────────────────────────────────────────────────────
 
     function test_SetSequencer_UpdatesSequencer() public {
         address newSeq = makeAddr("newSeq");
@@ -387,13 +443,15 @@ contract BridgedNFTsTest is Test {
         nft.setSequencer(makeAddr("x"));
     }
 
+    // ── isUserSovereignBatch ──────────────────────────────────────────────────
+
     function test_IsUserSovereignBatch() public {
         vm.prank(sequencer);
         nft.sequencerMint(alice, 1);
         vm.prank(sequencer);
         nft.sequencerMint(alice, 2);
         vm.prank(sequencer);
-        nft.sequencerReleaseSovereignty(1);
+        nft.sequencerReleaseSovereignty(1); // token 1 is sovereign
 
         uint256[] memory ids = new uint256[](2);
         ids[0] = 1;
@@ -403,6 +461,8 @@ contract BridgedNFTsTest is Test {
         assertTrue(results[0]);
         assertFalse(results[1]);
     }
+
+    // ── pause / unpause ───────────────────────────────────────────────────────
 
     function test_Pause_OnlyOwner() public {
         vm.prank(owner);

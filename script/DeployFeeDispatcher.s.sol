@@ -26,9 +26,11 @@ contract DeployFeeDispatcher is Script {
 
         vm.startBroadcast(deployer);
 
+        // 1. Deploy implementation
         FeeDispatcher implementation = new FeeDispatcher();
         console2.log("Implementation deployed at:", address(implementation));
 
+        // 2. Deploy proxy
         bytes memory initData =
             abi.encodeWithSelector(FeeDispatcher.initialize.selector, owner, vault, batchRegistry, ledger);
 
@@ -36,6 +38,7 @@ contract DeployFeeDispatcher is Script {
 
         console2.log("FeeDispatcher Proxy deployed at:", address(proxy));
 
+        // 3. Authorize FeeDispatcher on Vault
         if (vault != address(0)) {
             console2.log("Setting FeeDispatcher on Vault...");
             Vault(payable(vault)).setFeeDispatcher(address(proxy));

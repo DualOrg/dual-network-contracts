@@ -12,12 +12,16 @@ contract DeployVault is Script {
 
         vm.startBroadcast(deployer);
 
+        // 1) Deploy implementation
         Vault impl = new Vault();
 
+        // 2) Encode initializer
         bytes memory initData = abi.encodeCall(Vault.initialize, (owner));
 
+        // 3) Deploy proxy pointing to implementation
         ERC1967Proxy proxy = new ERC1967Proxy(address(impl), initData);
 
+        // 4) Cast proxy address to the contract ABI for convenience
         Vault vault = Vault(payable(address(proxy)));
 
         console2.log("Implementation:", address(impl));

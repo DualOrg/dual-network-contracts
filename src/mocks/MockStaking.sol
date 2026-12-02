@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
+/// @notice Minimal mainnet test stub that mirrors the four user-facing entry-points
+///         of Staking. Balances and rewards are tracked in plain mappings;
+///         no ERC20, no rewards math — just enough to exercise callsites.
 contract MockStaking {
     mapping(address => uint256) public balanceOf;
     mapping(address => uint256) public pendingRewards;
@@ -48,6 +51,7 @@ contract MockStaking {
         emit Exited(msg.sender, staked, rewards);
     }
 
+    /// @dev Seed rewards for a user so claimRewards/exit can be tested.
     function seedRewards(address user) external payable {
         require(msg.value > 0, "zero amount");
         pendingRewards[user] += msg.value;

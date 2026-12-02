@@ -93,6 +93,8 @@ contract FeeDispatcher is
         _;
     }
 
+    // -------- Dispatch --------
+
     function dispatchFee(bytes32 batchHash, uint256 fee)
         external
         nonReentrant
@@ -111,6 +113,8 @@ contract FeeDispatcher is
         }
     }
 
+    /// @notice Distribute ledger fees. DUAL is pushed by the Ledger (msg.value == fee);
+    ///         no Vault withdrawal is performed.
     function dispatchLedgerFee(bytes32 sourceId, uint256 fee)
         external
         payable
@@ -120,7 +124,7 @@ contract FeeDispatcher is
         returns (bool success)
     {
         if (fee == 0) return true;
-        if (msg.value != fee) revert ZeroAmount();
+        if (msg.value != fee) revert ZeroAmount(); // enforce caller sent exactly the declared fee
 
         _dispatchFee(sourceId, FeeSource.LEDGER, fee);
         return true;

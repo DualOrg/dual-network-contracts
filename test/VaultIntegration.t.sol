@@ -6,6 +6,7 @@ import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.s
 import {Vault} from "../src/Vault.sol";
 import {FeeSource} from "../src/libraries/FeeSource.sol";
 
+/// @dev Malicious fee dispatcher: re-enters withdrawForFeeDistribution on payout.
 contract ReentrantDispatcher {
     Vault public vault;
     bool public attempted;
@@ -52,6 +53,8 @@ contract VaultIntegrationTest is Test {
         vault.depositDual{value: amount}(keccak256("org"));
     }
 
+    // ── adversarial: reentrancy via the fee-dispatcher payout ─────────────────
+
     function test_Adversarial_ReentrantDispatcherIsBlocked() public {
         ReentrantDispatcher attacker = new ReentrantDispatcher();
         attacker.setVault(vault);
@@ -63,10 +66,13 @@ contract VaultIntegrationTest is Test {
 
         assertTrue(attacker.attempted(), "reentry path not exercised");
         assertTrue(attacker.blocked(), "reentrancy was NOT blocked");
+        // Only the single 4-ether withdrawal happened — no double drain.
         assertEq(vault.totalWithdrawnForFees(), 4 ether);
         assertEq(address(vault).balance, 6 ether);
         assertEq(address(attacker).balance, 4 ether);
     }
+
+    // ── adversarial: authorization + failed transfer ──────────────────────────
 
     function test_Adversarial_WithdrawForFeesRejectsNonDispatcher() public {
         _fund(1 ether);
@@ -76,7 +82,7 @@ contract VaultIntegrationTest is Test {
     }
 
     function test_Adversarial_WithdrawForFeesRejectsBadSourceType() public {
-        ReentrantDispatcher d = new ReentrantDispatcher();
+        ReentrantDispatcher d = new ReentrantDispatcher(); // benign here, just a dispatcher
         vm.prank(owner);
         vault.setFeeDispatcher(address(d));
         _fund(1 ether);
@@ -94,8 +100,11 @@ contract VaultIntegrationTest is Test {
         vault.withdrawDual(address(bad), 1 ether);
     }
 
+    // ── integration: deposit → fee withdrawal accounting ──────────────────────
+
     function test_Integration_FeeWithdrawalAccounting() public {
         ReentrantDispatcher d = new ReentrantDispatcher();
+        // Don't trigger reentry on this path: leave vault unset on the attacker.
         vm.prank(owner);
         vault.setFeeDispatcher(address(d));
 

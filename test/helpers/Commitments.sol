@@ -3,6 +3,9 @@ pragma solidity ^0.8.24;
 
 import {BatchRegistry} from "../../src/BatchRegistry.sol";
 
+/// @dev Builds V4 batch commitment preimages, `borsh(BatchCommitment)`, and
+///      the values the registry derives from them. Fields the registry does not read (id,
+///      action_count, actions_root, when_created) are zero; `sequence` keeps preimages distinct.
 library Commitments {
     function preimage(uint64 sequence, bytes32 prevHash, bytes32 prevRoot, bytes32 newRoot)
         internal
@@ -10,18 +13,19 @@ library Commitments {
         returns (bytes memory)
     {
         return abi.encodePacked(
-            bytes4(0x04000000),
-            bytes12(0),
+            bytes4(0x04000000), // version 4, u32 little-endian
+            bytes12(0), // id
             _le64(sequence),
-            bytes4(0),
-            bytes32(0),
+            bytes4(0), // action_count
+            bytes32(0), // actions_root
             prevHash,
             prevRoot,
             newRoot,
-            bytes8(0)
+            bytes8(0) // when_created
         );
     }
 
+    /// @dev The next preimage on `r`: continues its last batch hash and root.
     function next(BatchRegistry r, bytes32 newRoot) internal view returns (bytes memory) {
         return preimage(uint64(r.batchCount() + 1), r.lastBatchHash(), r.lastIntegrityRoot(), newRoot);
     }
@@ -46,6 +50,7 @@ library Commitments {
         return sha256(abi.encodePacked(prevHash(p), sha256(p)));
     }
 
+    /// @dev The batch program's public values for `p` on `r` (its domain separator).
     function publicValues(BatchRegistry r, bytes memory p) internal view returns (bytes memory) {
         return abi.encode(prevHash(p), sha256(p), prevRoot(p), newRoot(p), r.domainSeparator());
     }
