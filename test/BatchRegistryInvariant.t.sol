@@ -6,6 +6,7 @@ import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.s
 import {BatchRegistry} from "../src/BatchRegistry.sol";
 import {ISP1Verifier} from "@sp1-contracts/ISP1Verifier.sol";
 import {IFeeDispatcher} from "../src/interfaces/IFeeDispatcher.sol";
+import {Commitments} from "./helpers/Commitments.sol";
 
 contract MockVerifier is ISP1Verifier {
     function verifyProof(bytes32, bytes calldata, bytes calldata) external pure override {}
@@ -28,10 +29,10 @@ contract BatchRegistryHandler is Test {
     struct Meta {
         bytes32 prev;
         bytes32 commitment;
+        bytes32 prevRoot;
         bytes32 root;
     }
 
-    bytes32 public lastHash;
     bytes32[] public hashes;
     mapping(bytes32 => Meta) public metas;
     uint256 internal nonce;
@@ -54,18 +55,16 @@ contract BatchRegistryHandler is Test {
         return hashes[i];
     }
 
-    // Handler is the sequencer.
     function commit(uint256 feeSeed) public {
-        bytes32 prev = lastHash;
-        bytes32 commitment = keccak256(abi.encode("c", nonce));
-        bytes32 root = keccak256(abi.encode("r", nonce));
+        bytes memory p = Commitments.next(reg, keccak256(abi.encode("r", nonce)));
         nonce++;
         uint256 fee = bound(feeSeed, 0, 10 ether);
-        try reg.commitBatch(prev, commitment, root, "uri", fee) {
-            bytes32 bh = sha256(abi.encodePacked(prev, commitment));
-            lastHash = bh;
+        try reg.commitBatch(p, "uri", fee) {
+            bytes32 bh = Commitments.batchHash(p);
             hashes.push(bh);
-            metas[bh] = Meta(prev, commitment, root);
+            metas[bh] = Meta(
+                Commitments.prevHash(p), Commitments.commitment(p), Commitments.prevRoot(p), Commitments.newRoot(p)
+            );
         } catch {}
     }
 
@@ -84,14 +83,38 @@ contract BatchRegistryHandler is Test {
         bytes32 bh = hashes[bound(hashSeed, 0, hashes.length - 1)];
         Meta memory m = metas[bh];
         bytes32 provedRoot = fraud ? keccak256("wrong") : m.root;
-        bytes memory pv = abi.encode(m.prev, m.commitment, provedRoot);
+        bytes memory pv = abi.encode(m.prev, m.commitment, m.prevRoot, provedRoot, reg.domainSeparator());
         try reg.resolveChallenge(bh, "proof", pv) {} catch {}
+    }
+
+    function expire(uint256 hashSeed) public {
+        if (hashes.length == 0) return;
+        bytes32 bh = hashes[bound(hashSeed, 0, hashes.length - 1)];
+        try reg.expireChallenge(bh) {
+            reg.unpause();
+        } catch {}
     }
 
     function finalize(uint256 hashSeed) public {
         if (hashes.length == 0) return;
         bytes32 bh = hashes[bound(hashSeed, 0, hashes.length - 1)];
         try reg.finalizeBatch(bh) {} catch {}
+    }
+
+    function checkpoint(uint256 endSeed) public {
+        uint256 start = reg.lastCheckpointBatchNumber();
+        if (hashes.length <= start) return;
+        uint256 maxEnd = start + reg.maxCheckpointBatches();
+        if (maxEnd > hashes.length) maxEnd = hashes.length;
+        uint256 end = bound(endSeed, start + 1, maxEnd);
+        bytes memory roots;
+        for (uint256 n = start + 1; n <= end; n++) {
+            roots = bytes.concat(roots, metas[hashes[n - 1]].root);
+        }
+        bytes32 startHash = reg.lastCheckpointBatchHash();
+        bytes memory pv =
+            abi.encode(startHash, metas[startHash].root, hashes[end - 1], sha256(roots), reg.domainSeparator());
+        try reg.finalizeCheckpoint("proof", pv, "uri") {} catch {}
     }
 
     function claim(uint256 userSeed) public {
@@ -101,7 +124,7 @@ contract BatchRegistryHandler is Test {
     }
 
     function claimSequencer() public {
-        vm.prank(address(this)); // handler is the sequencer
+        vm.prank(address(this));
         try reg.claimWithdrawal() {} catch {}
     }
 
@@ -145,15 +168,14 @@ contract BatchRegistryInvariantTest is Test {
         BatchRegistry impl = new BatchRegistry();
         handler = BatchRegistryHandler(payable(computeCreateAddress(address(this), vm.getNonce(address(this)) + 1)));
         reg = BatchRegistry(
-            payable(
-                address(
+            payable(address(
                     new ERC1967Proxy(
                         address(impl),
                         abi.encodeCall(
                             BatchRegistry.initialize,
                             (
-                                address(handler), // owner
-                                address(handler), // sequencer
+                                address(handler),
+                                address(handler),
                                 address(verifier),
                                 keccak256("fraud"),
                                 keccak256("ckpt"),
@@ -162,24 +184,20 @@ contract BatchRegistryInvariantTest is Test {
                             )
                         )
                     )
-                )
-            )
+                ))
         );
         BatchRegistryHandler deployed = new BatchRegistryHandler(reg, users);
         require(address(deployed) == address(handler), "handler addr mismatch");
 
-        // Disable halt-on-fraud so fraud resolutions don't pause the handler, and
-        // wire a benign fee dispatcher.
         vm.startPrank(address(handler));
         reg.setHaltOnFraud(false);
         reg.setFeeDispatcher(address(dispatcher));
+        reg.reinitializeCheckpoints(new bytes32[](0), CHALLENGE_BOND, 20);
         vm.stopPrank();
 
         targetContract(address(handler));
     }
 
-    /// @notice Native conservation: contract balance equals escrowed bonds +
-    ///         pending withdrawals + direct surplus - emergency withdrawals.
     function invariant_conservation() public view {
         uint256 reserved = reg.totalActiveBonds() + reg.totalPendingWithdrawals();
         assertEq(
@@ -189,14 +207,24 @@ contract BatchRegistryInvariantTest is Test {
         );
     }
 
-    /// @notice Solvency: escrowed bonds + pending withdrawals are always fully
-    ///         backed by the contract balance.
     function invariant_solvency() public view {
         assertGe(address(reg).balance, reg.totalActiveBonds() + reg.totalPendingWithdrawals(), "under-collateralized");
     }
 
-    /// @notice The pending-withdrawals total equals the sum of per-account
-    ///         pending balances (challengers + sequencer).
+    function invariant_finalityInOrder() public view {
+        uint256 n = handler.hashCount();
+        for (uint256 i = 0; i < n; i++) {
+            BatchRegistry.BatchInfo memory b = reg.getBatchInfo(handler.hashAt(i));
+            if (!b.isFinalized) continue;
+            assertFalse(b.isRejected, "rejected batch finalized");
+            if (i > 0) assertTrue(reg.isBatchFinalized(handler.hashAt(i - 1)), "predecessor not final");
+        }
+    }
+
+    function invariant_checkpointNotAheadOfFinalized() public view {
+        assertLe(reg.lastCheckpointBatchNumber(), reg.highestFinalizedBatchNumber(), "checkpoint ahead");
+    }
+
     function invariant_pendingTotalsReconcile() public view {
         uint256 sum = reg.pendingWithdrawals(users[0]) + reg.pendingWithdrawals(users[1])
             + reg.pendingWithdrawals(users[2]) + reg.pendingWithdrawals(address(handler));

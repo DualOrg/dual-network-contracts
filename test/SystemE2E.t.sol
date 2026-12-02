@@ -11,6 +11,7 @@ import {Staking} from "../src/StakingFinal.sol";
 import {BridgedNFTs} from "../src/BridgedNFTs.sol";
 import {ILedger} from "../src/interfaces/ILedger.sol";
 import {ISP1Verifier} from "@sp1-contracts/ISP1Verifier.sol";
+import {Commitments} from "./helpers/Commitments.sol";
 
 contract E2EVerifier is ISP1Verifier {
     function verifyProof(bytes32, bytes calldata, bytes calldata) external pure override {}
@@ -59,47 +60,47 @@ contract SystemE2ETest is Test {
 
         // 2. FeeDispatcher (batchRegistry/ledger rewired after they exist)
         dispatcher = FeeDispatcher(
-            payable(
-                _proxy(
+            payable(_proxy(
                     address(new FeeDispatcher()),
                     abi.encodeCall(
                         FeeDispatcher.initialize, (owner, address(vault), makeAddr("phBatch"), makeAddr("phLedger"))
                     )
-                )
-            )
+                ))
         );
 
         // 3. Staking (recipient of FeeDispatcher)
         staking = Staking(
-            payable(
-                _proxy(
+            payable(_proxy(
                     address(new Staking()),
                     abi.encodeCall(Staking.initialize, (owner, address(dispatcher), REWARDS_DURATION))
-                )
-            )
+                ))
         );
 
         // 4. BatchRegistry
         registry = BatchRegistry(
-            payable(
-                _proxy(
+            payable(_proxy(
                     address(new BatchRegistry()),
                     abi.encodeCall(
                         BatchRegistry.initialize,
-                        (owner, sequencer, address(new E2EVerifier()), keccak256("f"), keccak256("c"), CHALLENGE_WINDOW, CHALLENGE_BOND)
+                        (
+                            owner,
+                            sequencer,
+                            address(new E2EVerifier()),
+                            keccak256("f"),
+                            keccak256("c"),
+                            CHALLENGE_WINDOW,
+                            CHALLENGE_BOND
+                        )
                     )
-                )
-            )
+                ))
         );
 
         // 5. Ledger (sender = sequencer, treasury = ledgerTreasury)
         ledger = Ledger(
-            payable(
-                _proxy(
+            payable(_proxy(
                     address(new Ledger()),
                     abi.encodeCall(Ledger.initialize, (owner, address(dispatcher), sequencer, address(ledgerTreasury)))
-                )
-            )
+                ))
         );
 
         // 6. BridgedNFTs
@@ -118,6 +119,7 @@ contract SystemE2ETest is Test {
         dispatcher.addRecipient(payable(address(staking)), 5000); // 50% to stakers
         dispatcher.addRecipient(payable(address(fdTreasury)), 3000); // 30% to treasury (20% retained)
         registry.setFeeDispatcher(address(dispatcher));
+        registry.reinitializeCheckpoints(new bytes32[](0), 1 ether, 500);
         vm.stopPrank();
     }
 
@@ -141,12 +143,40 @@ contract SystemE2ETest is Test {
         vault.depositDual{value: amount}(keccak256("org"));
     }
 
-    function _commitBatchWithFee(bytes32 prev, bytes32 commitment, uint256 fee) internal returns (bytes32) {
-        bytes32 root = keccak256(abi.encode("root", commitment));
-        bytes memory pv = abi.encode(prev, commitment, root);
+    function _commitBatchWithFee(bytes32 root, uint256 fee) internal returns (bytes32) {
+        bytes memory p = Commitments.next(registry, root);
+        bytes memory pv = Commitments.publicValues(registry, p);
         vm.prank(sequencer);
-        registry.commitBatchWithProof(prev, commitment, root, "proof", pv, "uri", fee);
-        return sha256(abi.encodePacked(prev, commitment));
+        registry.commitBatchWithProof(p, "proof", pv, "uri", fee);
+        return Commitments.batchHash(p);
+    }
+
+    /// @dev Commits `k` optimistic batches with `fee` each and returns the hash of the last one.
+    function _commitOptimistic(uint256 k, uint256 fee) internal returns (bytes32 prev) {
+        for (uint256 i = 1; i <= k; i++) {
+            bytes memory p = Commitments.next(registry, keccak256(abi.encode("root", i)));
+            vm.prank(sequencer);
+            registry.commitBatch(p, "uri", fee);
+            prev = Commitments.batchHash(p);
+        }
+    }
+
+    /// @dev Finalizes batches 1..k with one checkpoint and returns the gas of that call.
+    function _checkpointGas(uint256 k) internal returns (uint256) {
+        _stake(staker, 10 ether);
+        _vaultDeposit(k * 1 ether);
+        bytes32 end = _commitOptimistic(k, 1 ether);
+        bytes memory roots;
+        for (uint256 i = 1; i <= k; i++) {
+            roots = bytes.concat(roots, keccak256(abi.encode("root", i)));
+        }
+        bytes memory pv = abi.encode(bytes32(0), bytes32(0), end, sha256(roots), registry.domainSeparator());
+        registry.finalizeCheckpoint(new bytes(260), pv, "ipfs://checkpoint");
+        uint256 gasUsed = vm.lastCallGas().gasTotalUsed;
+        assertEq(registry.highestFinalizedBatchNumber(), k);
+        assertEq(address(vault).balance, 0);
+        _assertConserved();
+        return gasUsed;
     }
 
     /// @dev Sum of all native held anywhere in the system + claimant wallets.
@@ -168,7 +198,7 @@ contract SystemE2ETest is Test {
 
         // Sequencer commits a proven batch carrying a 10-ether fee; it finalizes
         // immediately and the fee is pulled from the Vault and distributed.
-        _commitBatchWithFee(bytes32(0), keccak256("b1"), 10 ether);
+        _commitBatchWithFee(keccak256("b1"), 10 ether);
 
         // 50% to Staking, 30% to treasury, 20% retained in the dispatcher.
         assertEq(address(fdTreasury).balance, 3 ether);
@@ -187,6 +217,29 @@ contract SystemE2ETest is Test {
         assertEq(staker.balance, claimed);
 
         _assertConserved();
+    }
+
+    // ── E2E: checkpoint finalization pays every batch fee ─────────────────────
+
+    function test_E2E_CheckpointFinalizesRangeAndDispatchesFees() public {
+        _checkpointGas(3);
+        // 3 fees of 1 ether: 50% to Staking, 30% to treasury, 20% retained.
+        assertEq(address(fdTreasury).balance, 0.9 ether);
+        assertEq(address(dispatcher).balance, 0.6 ether);
+        assertEq(address(staking).balance, 10 ether + 1.5 ether);
+    }
+
+    /// @dev Gas of finalizeCheckpoint with the real fee path; run with `--isolate` for cold-slot costs.
+    function test_Gas_FinalizeCheckpoint_1() public {
+        emit log_named_uint("finalizeCheckpoint gas, 1 batch", _checkpointGas(1));
+    }
+
+    function test_Gas_FinalizeCheckpoint_10() public {
+        emit log_named_uint("finalizeCheckpoint gas, 10 batches", _checkpointGas(10));
+    }
+
+    function test_Gas_FinalizeCheckpoint_100() public {
+        emit log_named_uint("finalizeCheckpoint gas, 100 batches", _checkpointGas(100));
     }
 
     // ── E2E: ledger-fee path ──────────────────────────────────────────────────
@@ -230,7 +283,7 @@ contract SystemE2ETest is Test {
         _vaultDeposit(50 ether);
 
         // Batch fee path.
-        _commitBatchWithFee(bytes32(0), keccak256("bb1"), 10 ether); // 5 -> staking
+        _commitBatchWithFee(keccak256("bb1"), 10 ether); // 5 -> staking
 
         // Ledger fee path.
         vm.deal(owner, 10 ether);

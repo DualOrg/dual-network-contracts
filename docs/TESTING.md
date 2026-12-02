@@ -26,6 +26,7 @@ forge test --match-path 'test/*Invariant.t.sol'
 forge test --match-path 'test/*Symbolic.t.sol'
 forge test --match-contract SystemE2ETest
 forge test --match-contract StakingTest -vvv
+forge test --match-test Gas_FinalizeCheckpoint --isolate --gas-report
 ```
 
 ## Script Verification
@@ -44,7 +45,13 @@ Dry-runs are especially important for scripts that wire existing contracts becau
 
 The current suite does not explicitly test UUPS upgrade authorization and state
 preservation, repeated initialization attempts, or the two-step ownership
-transfer lifecycle. `Vault` combines ownership with `AccessControl`; ownership
+transfer lifecycle, except the BatchRegistry checkpoint upgrade
+(`test/BatchRegistryCheckpoint.t.sol`: slot-by-slot preservation from
+`test/legacy/BatchRegistryV1.sol`, run-once reinitializer, batches committed before the
+upgrade), the BatchRegistry owner timelock (`test/BatchRegistryTimelock.t.sol`) and the Staking
+upgrade. `test/BatchRegistryHardening.t.sol` holds the regression tests of the registry hardening
+(root continuity, finality in order, challenge deadlines, no overwrite, the window per batch,
+paused time, the genesis root, one challenge per batch). `test/helpers/Commitments.sol` builds the V4 commitment preimages the registry reads. `Vault` combines ownership with `AccessControl`; ownership
 transfers do not automatically move `DEFAULT_ADMIN_ROLE`. `Ledger` uses
 `AccessControl` for `SENDER_ROLE`, but grants no `DEFAULT_ADMIN_ROLE`; its
 owner-only wrapper manages sender-role grants.

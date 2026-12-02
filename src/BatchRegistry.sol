@@ -27,9 +27,18 @@ contract BatchRegistry is
         bool isFinalized;
         bool isChallenged;
         bool feeDispatched;
+        bool isRejected;
+        bytes32 prevBatchHash;
+        uint256 window;
+        uint256 challengeDeadline;
     }
 
-    uint256 public constant MIN_CHALLENGE_BOND = 100000 ether;
+    bytes4 public constant COMMITMENT_VERSION = 0x04000000;
+    uint256 public constant COMMITMENT_LENGTH = 164;
+    uint256 public constant MIN_CHALLENGE_RESOLUTION_WINDOW = 1 days;
+    uint256 public constant DOMAIN_CHAIN_ID = 6300;
+    bytes32 internal constant EIP712_DOMAIN_TYPEHASH =
+        keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
 
     uint256 public challengeWindow;
     uint256 public challengeBond;
@@ -57,6 +66,14 @@ contract BatchRegistry is
     uint256 public totalPendingWithdrawals;
     mapping(bytes32 => uint256) public pendingFeeDispatch;
 
+    mapping(uint256 => bytes32) public batchHashByNumber;
+    uint256 public minChallengeBond;
+    uint256 public maxCheckpointBatches;
+    uint256 public challengeResolutionWindow;
+    bytes32 public domainSeparator;
+    uint256 public lastUnpausedAt;
+    bytes32 public genesisRoot;
+
     event BatchAnchored(
         uint256 indexed batchNumber,
         bytes32 indexed batchHash,
@@ -75,6 +92,10 @@ contract BatchRegistry is
 
     event FraudDetected(uint256 indexed batchNumber, address indexed challenger);
     event BatchFinalized(uint256 indexed batchNumber, bytes32 indexed batchHash);
+    event BatchRejected(uint256 indexed batchNumber, bytes32 indexed batchHash);
+    event ChallengeExpired(uint256 indexed batchNumber, address indexed challenger, uint256 bondAmount);
+    event ChallengeResolutionWindowUpdated(uint256 oldWindow, uint256 newWindow);
+    event GenesisRootSet(bytes32 root);
 
     event CheckpointRecorded(
         bytes32 indexed startBatchHash,
@@ -83,6 +104,19 @@ contract BatchRegistry is
         bytes32 proofHash,
         string dataUri
     );
+
+    event CheckpointFinalized(
+        bytes32 indexed startBatchHash,
+        bytes32 indexed endBatchHash,
+        uint256 batchNumber,
+        bytes32 proofHash,
+        string dataUri
+    );
+
+    event FinalizingCheckpointsStarted(bytes32 indexed startBatchHash, uint256 startBatchNumber);
+
+    event MinChallengeBondUpdated(uint256 oldMinimum, uint256 newMinimum);
+    event MaxCheckpointBatchesUpdated(uint256 oldMaximum, uint256 newMaximum);
 
     event ChallengeConfigUpdated(uint256 oldWindow, uint256 newWindow, uint256 oldBond, uint256 newBond);
     event VKeysUpdated(bytes32 oldFraudKey, bytes32 newFraudKey, bytes32 oldCheckpointKey, bytes32 newCheckpointKey);
@@ -119,7 +153,8 @@ contract BatchRegistry is
     error BatchNotChallenged();
     error AlreadyChallenged();
     error AlreadyFinalized();
-    error NotFinalized();
+    error CheckpointRangeTooLong();
+    error UseFinalizeCheckpoint();
     error BondTooLow();
     error BondBelowMinimum();
     error ChainBroken();
@@ -132,6 +167,10 @@ contract BatchRegistry is
     error NothingToClaim();
     error NoSurplus();
     error AmountExceedsSurplus();
+    error BatchExists();
+    error BatchIsRejected();
+    error ChallengeNotExpired();
+    error GenesisRootNotSet();
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -156,7 +195,6 @@ contract BatchRegistry is
         if (_sequencer == address(0)) revert InvalidInput();
         if (_zkVerifier == address(0)) revert InvalidInput();
         if (_challengeWindow == 0) revert InvalidInput();
-        if (_challengeBond < MIN_CHALLENGE_BOND) revert BondBelowMinimum();
 
         __Ownable_init(_owner);
         __Ownable2Step_init();
@@ -173,74 +211,103 @@ contract BatchRegistry is
         haltOnFraud = true;
     }
 
+    function reinitializeCheckpoints(
+        bytes32[] calldata batchHashes,
+        uint256 _minChallengeBond,
+        uint256 _maxCheckpointBatches
+    ) external onlyOwner reinitializer(2) {
+        domainSeparator = keccak256(
+            abi.encode(
+                EIP712_DOMAIN_TYPEHASH, keccak256("DUAL Network"), keccak256("1"), DOMAIN_CHAIN_ID, address(this)
+            )
+        );
+
+        uint256 start = lastCheckpointBatchNumber;
+        if (batchHashes.length != batchCount - start) revert InvalidInput();
+        for (uint256 i = 0; i < batchHashes.length; i++) {
+            bytes32 batchHash = batchHashes[i];
+            if (batches[batchHash].batchNumber != start + 1 + i) revert InvalidInput();
+            batchHashByNumber[start + 1 + i] = batchHash;
+        }
+
+        setMinChallengeBond(_minChallengeBond);
+        setMaxCheckpointBatches(_maxCheckpointBatches);
+
+        emit FinalizingCheckpointsStarted(lastCheckpointBatchHash, start);
+    }
+
     function _authorizeUpgrade(address) internal override onlyOwner {}
 
-    function commitBatch(
-        bytes32 prevBatchHash,
-        bytes32 commitment,
-        bytes32 integrityRoot,
-        string calldata dataUri,
-        uint256 fee
-    ) external onlySequencer whenNotPaused {
-        if (commitment == bytes32(0) || integrityRoot == bytes32(0)) {
-            revert InvalidInput();
-        }
-        if (bytes(dataUri).length == 0) revert EmptyDataURI();
-        if (prevBatchHash != lastBatchHash) revert ChainBroken();
-
-        bytes32 batchHash = EfficientHashLib.sha2(abi.encodePacked(prevBatchHash, commitment));
-
-        _processBatchCommit(batchHash, integrityRoot, dataUri, fee, false, bytes32(0));
+    function commitBatch(bytes calldata preimage, string calldata dataUri, uint256 fee)
+        external
+        onlySequencer
+        whenNotPaused
+    {
+        (bytes32 prevBatchHash, bytes32 commitment, bytes32 prevRoot, bytes32 newRoot) = _readCommitment(preimage);
+        _processBatchCommit(prevBatchHash, commitment, prevRoot, newRoot, dataUri, fee, false, bytes32(0));
     }
 
     function commitBatchWithProof(
-        bytes32 prevBatchHash,
-        bytes32 commitment,
-        bytes32 integrityRoot,
+        bytes calldata preimage,
         bytes calldata proofBytes,
         bytes calldata publicValues,
         string calldata dataUri,
         uint256 fee
     ) external onlySequencer whenNotPaused {
-        if (commitment == bytes32(0) || integrityRoot == bytes32(0)) {
-            revert InvalidInput();
+        (bytes32 prevBatchHash, bytes32 commitment, bytes32 prevRoot, bytes32 newRoot) = _readCommitment(preimage);
+        if (
+            keccak256(publicValues)
+                != keccak256(abi.encode(prevBatchHash, commitment, prevRoot, newRoot, domainSeparator))
+        ) {
+            revert InvalidProof();
         }
-        if (bytes(dataUri).length == 0) revert EmptyDataURI();
-        if (prevBatchHash != lastBatchHash) revert ChainBroken();
 
         zkVerifier.verifyProof(fraudProofVKey, publicValues, proofBytes);
 
-        {
-            (bytes32 provedPrevHash, bytes32 provedCommitment, bytes32 provedIntegrityRoot) =
-                abi.decode(publicValues, (bytes32, bytes32, bytes32));
-
-            if (provedPrevHash != prevBatchHash) revert InvalidProof();
-            if (provedCommitment != commitment) revert InvalidProof();
-            if (provedIntegrityRoot != integrityRoot) revert InvalidProof();
-        }
-
         _processBatchCommit(
-            EfficientHashLib.sha2(abi.encodePacked(prevBatchHash, commitment)),
-            integrityRoot,
-            dataUri,
-            fee,
-            true,
-            EfficientHashLib.hash(proofBytes)
+            prevBatchHash, commitment, prevRoot, newRoot, dataUri, fee, true, EfficientHashLib.hash(proofBytes)
         );
     }
 
+    function _readCommitment(bytes calldata preimage)
+        internal
+        view
+        returns (bytes32 prevBatchHash, bytes32 commitment, bytes32 prevRoot, bytes32 newRoot)
+    {
+        if (preimage.length != COMMITMENT_LENGTH || bytes4(preimage[0:4]) != COMMITMENT_VERSION) {
+            revert InvalidInput();
+        }
+        prevBatchHash = bytes32(preimage[60:92]);
+        prevRoot = bytes32(preimage[92:124]);
+        newRoot = bytes32(preimage[124:156]);
+        if (newRoot == bytes32(0)) revert InvalidInput();
+        commitment = EfficientHashLib.sha2Calldata(preimage);
+    }
+
     function _processBatchCommit(
-        bytes32 batchHash,
+        bytes32 prevBatchHash,
+        bytes32 commitment,
+        bytes32 prevRoot,
         bytes32 integrityRoot,
         string calldata dataUri,
         uint256 fee,
         bool isVerified,
         bytes32 proofHash
     ) internal {
-        uint256 batchNumber = batchCount + 1;
-        bytes32 prevBatchHash = lastBatchHash;
+        if (bytes(dataUri).length == 0) revert EmptyDataURI();
+        if (prevBatchHash != lastBatchHash) revert ChainBroken();
         bytes32 prevIntegrityRoot = lastIntegrityRoot;
+        bytes32 expectedPrevRoot = prevIntegrityRoot;
+        if (_isLegacy(prevBatchHash)) {
+            expectedPrevRoot = genesisRoot;
+            if (expectedPrevRoot == bytes32(0)) revert GenesisRootNotSet();
+        }
+        if (prevRoot != expectedPrevRoot) revert ChainBroken();
 
+        bytes32 batchHash = EfficientHashLib.sha2(abi.encodePacked(prevBatchHash, commitment));
+        if (batches[batchHash].timestamp != 0) revert BatchExists();
+
+        uint256 batchNumber = batchCount + 1;
         batches[batchHash] = BatchInfo({
             integrityRoot: integrityRoot,
             batchNumber: batchNumber,
@@ -250,10 +317,15 @@ contract BatchRegistry is
             fee: fee,
             isFinalized: false,
             isChallenged: false,
-            feeDispatched: false
+            feeDispatched: false,
+            isRejected: false,
+            prevBatchHash: prevBatchHash,
+            window: challengeWindow,
+            challengeDeadline: 0
         });
 
         batchCount = batchNumber;
+        batchHashByNumber[batchNumber] = batchHash;
         lastBatchHash = batchHash;
         lastIntegrityRoot = integrityRoot;
 
@@ -261,9 +333,29 @@ contract BatchRegistry is
             batchNumber, batchHash, integrityRoot, prevBatchHash, prevIntegrityRoot, proofHash, dataUri, fee, isVerified
         );
 
-        if (isVerified) {
+        if (isVerified && _inOrder(batches[batchHash])) {
             _finalize(batchHash, batchNumber, fee);
         }
+    }
+
+    function _isLegacy(bytes32 batchHash) internal view returns (bool) {
+        return batchHash != bytes32(0) && batches[batchHash].window == 0;
+    }
+
+    function _window(BatchInfo storage batch) internal view returns (uint256) {
+        uint256 window = batch.window;
+        return window == 0 ? challengeWindow : window;
+    }
+
+    function _windowEnd(BatchInfo storage batch) internal view returns (uint256) {
+        uint256 start = batch.timestamp > lastUnpausedAt ? batch.timestamp : lastUnpausedAt;
+        return start + _window(batch);
+    }
+
+    function _inOrder(BatchInfo storage batch) internal view returns (bool) {
+        if (batch.batchNumber != highestFinalizedBatchNumber + 1) return false;
+        bytes32 prev = batch.prevBatchHash;
+        return batch.window == 0 || prev == bytes32(0) || batches[prev].isFinalized;
     }
 
     function challengeBatch(bytes32 batchHash) external payable nonReentrant whenNotPaused {
@@ -271,16 +363,21 @@ contract BatchRegistry is
 
         if (batch.timestamp == 0) revert InvalidInput();
         if (batch.isFinalized) revert AlreadyFinalized();
-        if (batch.isChallenged) revert AlreadyChallenged();
+        if (batch.isRejected) revert BatchIsRejected();
+        if (batch.challenger != address(0)) revert AlreadyChallenged();
         if (msg.value < challengeBond) revert BondTooLow();
 
-        if (block.timestamp >= batch.timestamp + challengeWindow) {
-            revert ChallengePeriodActive(); // (window closed; finalize instead)
+        if (block.timestamp >= _windowEnd(batch)) {
+            revert ChallengePeriodActive();
         }
+
+        uint256 resolution = challengeResolutionWindow;
+        if (resolution == 0) resolution = MIN_CHALLENGE_RESOLUTION_WINDOW;
 
         batch.isChallenged = true;
         batch.challenger = msg.sender;
         batch.challengeBondAmount = msg.value;
+        batch.challengeDeadline = block.timestamp + resolution;
         totalActiveBonds += msg.value;
 
         emit BatchChallenged(batch.batchNumber, msg.sender, msg.value);
@@ -289,6 +386,7 @@ contract BatchRegistry is
     function resolveChallenge(bytes32 batchHash, bytes calldata proofBytes, bytes calldata publicValues)
         external
         nonReentrant
+        whenNotPaused
     {
         BatchInfo storage batch = batches[batchHash];
         if (batch.timestamp == 0) revert InvalidInput();
@@ -296,13 +394,21 @@ contract BatchRegistry is
 
         zkVerifier.verifyProof(fraudProofVKey, publicValues, proofBytes);
 
-        (bytes32 provedPrevHash, bytes32 provedCommitment, bytes32 provedIntegrityRoot) =
-            abi.decode(publicValues, (bytes32, bytes32, bytes32));
+        (
+            bytes32 provedPrevHash,
+            bytes32 provedCommitment,
+            bytes32 provedPrevRoot,
+            bytes32 provedNewRoot,
+            bytes32 provedDomain
+        ) = abi.decode(publicValues, (bytes32, bytes32, bytes32, bytes32, bytes32));
+        if (provedDomain != domainSeparator) revert InvalidProof();
 
         bytes32 provedBatchHash = EfficientHashLib.sha2(abi.encodePacked(provedPrevHash, provedCommitment));
         if (provedBatchHash != batchHash) revert InvalidProof();
 
-        bool sequencerWasCorrect = (provedIntegrityRoot == batch.integrityRoot);
+        bytes32 committedFrom =
+            batch.window != 0 && _isLegacy(provedPrevHash) ? genesisRoot : batches[provedPrevHash].integrityRoot;
+        bool sequencerWasCorrect = provedNewRoot == batch.integrityRoot && provedPrevRoot == committedFrom;
 
         uint256 bondAmount = batch.challengeBondAmount;
         uint256 batchNumber = batch.batchNumber;
@@ -315,15 +421,41 @@ contract BatchRegistry is
         if (sequencerWasCorrect) {
             pendingWithdrawals[sequencer] += bondAmount;
             totalPendingWithdrawals += bondAmount;
-            _finalize(batchHash, batchNumber, batch.fee);
         } else {
             pendingWithdrawals[challenger] += bondAmount;
             totalPendingWithdrawals += bondAmount;
+            batch.isRejected = true;
+            emit BatchRejected(batchNumber, batchHash);
             if (haltOnFraud) _pause();
             emit FraudDetected(batchNumber, challenger);
         }
 
         emit ChallengeResolved(batchNumber, sequencerWasCorrect, bondAmount);
+    }
+
+    function expireChallenge(bytes32 batchHash) external nonReentrant whenNotPaused {
+        BatchInfo storage batch = batches[batchHash];
+        if (!batch.isChallenged) revert BatchNotChallenged();
+        uint256 deadline = batch.challengeDeadline;
+        if (deadline == 0) deadline = batch.timestamp + _window(batch) + MIN_CHALLENGE_RESOLUTION_WINDOW;
+        if (block.timestamp < deadline || block.timestamp < lastUnpausedAt + MIN_CHALLENGE_RESOLUTION_WINDOW) {
+            revert ChallengeNotExpired();
+        }
+
+        uint256 bondAmount = batch.challengeBondAmount;
+        address challenger = batch.challenger;
+        uint256 batchNumber = batch.batchNumber;
+
+        batch.isChallenged = false;
+        batch.challengeBondAmount = 0;
+        batch.isRejected = true;
+        totalActiveBonds -= bondAmount;
+        pendingWithdrawals[challenger] += bondAmount;
+        totalPendingWithdrawals += bondAmount;
+
+        emit ChallengeExpired(batchNumber, challenger, bondAmount);
+        emit BatchRejected(batchNumber, batchHash);
+        _pause();
     }
 
     function finalizeBatch(bytes32 batchHash) external whenNotPaused {
@@ -333,8 +465,7 @@ contract BatchRegistry is
         if (batch.isFinalized) revert AlreadyFinalized();
         if (batch.isChallenged) revert AlreadyChallenged();
 
-        // M-2 fix: aligned with challengeBatch boundary.
-        if (block.timestamp < batch.timestamp + challengeWindow) {
+        if (block.timestamp < _windowEnd(batch)) {
             revert ChallengePeriodActive();
         }
 
@@ -343,9 +474,8 @@ contract BatchRegistry is
 
     function _finalize(bytes32 batchHash, uint256 batchNumber, uint256 fee) internal {
         BatchInfo storage batch = batches[batchHash];
-        if (batchNumber != highestFinalizedBatchNumber + 1) {
-            revert ChainBroken();
-        }
+        if (batch.isRejected) revert BatchIsRejected();
+        if (!_inOrder(batch)) revert ChainBroken();
 
         batch.isFinalized = true;
 
@@ -413,27 +543,60 @@ contract BatchRegistry is
         emit WithdrawalClaimed(msg.sender, amount);
     }
 
-    function recordCheckpoint(bytes calldata proofBytes, bytes calldata publicValues, string calldata dataUri)
+    function recordCheckpoint(bytes calldata, bytes calldata, string calldata) external pure {
+        revert UseFinalizeCheckpoint();
+    }
+
+    function finalizeCheckpoint(bytes calldata proofBytes, bytes calldata publicValues, string calldata dataUri)
         external
         nonReentrant
+        whenNotPaused
     {
         zkVerifier.verifyProof(checkpointVKey, publicValues, proofBytes);
 
-        (bytes32 startHash, bytes32 endHash) = abi.decode(publicValues, (bytes32, bytes32));
+        (bytes32 startHash, bytes32 startIntegrityRoot, bytes32 endHash, bytes32 rootsDigest, bytes32 domain) =
+            abi.decode(publicValues, (bytes32, bytes32, bytes32, bytes32, bytes32));
+        if (domain != domainSeparator) revert InvalidProof();
 
-        // First checkpoint allows any startHash; subsequent must chain.
-        if (lastCheckpointBatchHash != bytes32(0)) {
-            if (startHash != lastCheckpointBatchHash) revert ChainBroken();
-        }
+        if (startHash != lastCheckpointBatchHash) revert ChainBroken();
+        uint256 startNumber = lastCheckpointBatchNumber;
+        uint256 finalized = highestFinalizedBatchNumber;
+        if (startNumber > finalized) revert ChainBroken();
 
         BatchInfo storage endBatch = batches[endHash];
-        if (endBatch.timestamp == 0) revert InvalidInput();
-        if (!endBatch.isFinalized) revert NotFinalized();
+        uint256 endNumber = endBatch.batchNumber;
+        if (endBatch.timestamp == 0 || endNumber <= startNumber) revert InvalidInput();
+        if (endNumber - startNumber > maxCheckpointBatches) revert CheckpointRangeTooLong();
+        if (batches[startHash].integrityRoot != startIntegrityRoot) revert InvalidProof();
+
+        bytes32[] memory roots = new bytes32[](endNumber - startNumber);
+        for (uint256 n = startNumber + 1; n <= endNumber; n++) {
+            bytes32 batchHash = batchHashByNumber[n];
+            if (batchHash == bytes32(0)) revert ChainBroken();
+            roots[n - startNumber - 1] = batches[batchHash].integrityRoot;
+        }
+        if (EfficientHashLib.sha2(abi.encodePacked(roots)) != rootsDigest) revert InvalidProof();
 
         lastCheckpointBatchHash = endHash;
-        lastCheckpointBatchNumber = endBatch.batchNumber;
+        lastCheckpointBatchNumber = endNumber;
 
-        emit CheckpointRecorded(startHash, endHash, endBatch.batchNumber, EfficientHashLib.hash(proofBytes), dataUri);
+        for (uint256 n = finalized + 1; n <= endNumber; n++) {
+            bytes32 batchHash = batchHashByNumber[n];
+            BatchInfo storage batch = batches[batchHash];
+            if (batch.isFinalized) revert ChainBroken();
+            if (batch.isChallenged) {
+                uint256 bondAmount = batch.challengeBondAmount;
+                batch.isChallenged = false;
+                batch.challengeBondAmount = 0;
+                totalActiveBonds -= bondAmount;
+                pendingWithdrawals[sequencer] += bondAmount;
+                totalPendingWithdrawals += bondAmount;
+                emit ChallengeResolved(n, true, bondAmount);
+            }
+            _finalize(batchHash, n, batch.fee);
+        }
+
+        emit CheckpointFinalized(startHash, endHash, endNumber, EfficientHashLib.hash(proofBytes), dataUri);
     }
 
     function setVKeys(bytes32 _fraudKey, bytes32 _checkpointKey) external onlyOwner {
@@ -457,10 +620,29 @@ contract BatchRegistry is
 
     function setChallengeConfig(uint256 _window, uint256 _bond) external onlyOwner {
         if (_window == 0) revert InvalidInput();
-        if (_bond < MIN_CHALLENGE_BOND) revert BondBelowMinimum();
+        if (_bond < minChallengeBond) revert BondBelowMinimum();
         emit ChallengeConfigUpdated(challengeWindow, _window, challengeBond, _bond);
         challengeWindow = _window;
         challengeBond = _bond;
+    }
+
+    function setChallengeResolutionWindow(uint256 _window) external onlyOwner {
+        if (_window < MIN_CHALLENGE_RESOLUTION_WINDOW) revert InvalidInput();
+        emit ChallengeResolutionWindowUpdated(challengeResolutionWindow, _window);
+        challengeResolutionWindow = _window;
+    }
+
+    function setMinChallengeBond(uint256 _minimum) public onlyOwner {
+        if (_minimum == 0) revert InvalidInput();
+        if (challengeBond < _minimum) revert BondBelowMinimum();
+        emit MinChallengeBondUpdated(minChallengeBond, _minimum);
+        minChallengeBond = _minimum;
+    }
+
+    function setMaxCheckpointBatches(uint256 _maximum) public onlyOwner {
+        if (_maximum == 0) revert InvalidInput();
+        emit MaxCheckpointBatchesUpdated(maxCheckpointBatches, _maximum);
+        maxCheckpointBatches = _maximum;
     }
 
     function setHaltOnFraud(bool _halt) external onlyOwner {
@@ -520,7 +702,14 @@ contract BatchRegistry is
     }
 
     function unpause() external onlyOwner {
+        lastUnpausedAt = block.timestamp;
         _unpause();
+    }
+
+    function setGenesisRoot(bytes32 root) external onlyOwner {
+        if (root == bytes32(0) || genesisRoot != bytes32(0) || !_isLegacy(lastBatchHash)) revert InvalidInput();
+        genesisRoot = root;
+        emit GenesisRootSet(root);
     }
 
     function emergencyWithdraw(address payable recipient, uint256 amount) external onlyOwner nonReentrant {
@@ -559,5 +748,5 @@ contract BatchRegistry is
 
     receive() external payable {}
 
-    uint256[33] private __gap;
+    uint256[26] private __gap;
 }
